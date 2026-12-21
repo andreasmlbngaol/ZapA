@@ -224,17 +224,51 @@ fun ConversationPane(
     var albumViewerIndex by remember { mutableStateOf(0) }
 
     val showScrollToBottom by remember { derivedStateOf { listState.canScrollForward } }
+    val lastMessage = open.messages.lastOrNull()
+    val lastMessageId = lastMessage?.id
+    val lastMessageFromMe = lastMessage?.fromMe == true
+    val entries = remember(open.messages) { buildTranscriptEntries(open.messages) }
+    var previousChatId by remember { mutableStateOf<String?>(null) }
+    var previousLastMessageId by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(open.chat.id, open.scrollToBottom, open.messages.size) {
-        if (open.messages.isNotEmpty() && (open.scrollToBottom || listState.firstVisibleItemIndex >= open.messages.size - 4)) {
-            listState.scrollToItem(open.messages.lastIndex)
+    // Scroll to the true bottom item (accounting for load-older header, date chips, and albums).
+    // Only key on chat/scrollToBottom/lastMessageId so prepending older history does not jump down.
+    LaunchedEffect(open.chat.id, open.scrollToBottom, lastMessageId) {
+        val chatChanged = previousChatId != open.chat.id
+        val newBottomMessage = !chatChanged && lastMessageId != null && lastMessageId != previousLastMessageId
+        val wasNearBottom = run {
+            val total = listState.layoutInfo.totalItemsCount
+            total == 0 || !listState.canScrollForward ||
+                (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= total - 4
         }
+
+        if (entries.isEmpty()) {
+            previousChatId = open.chat.id
+            previousLastMessageId = lastMessageId
+            return@LaunchedEffect
+        }
+        val shouldScroll = chatChanged || open.scrollToBottom || (newBottomMessage && (lastMessageFromMe || wasNearBottom))
+        if (shouldScroll) {
+            androidx.compose.runtime.withFrameNanos { }
+            val lastItem = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            listState.scrollToItem(lastItem, 100_000)
+        }
+        previousChatId = open.chat.id
+        previousLastMessageId = lastMessageId
     }
 
-    LaunchedEffect(open.jumpToMessageId) {
+    LaunchedEffect(open.jumpToMessageId, entries) {
         val target = open.jumpToMessageId ?: return@LaunchedEffect
-        val idx = open.messages.indexOfFirst { it.id == target }
-        if (idx >= 0) listState.animateScrollToItem(idx)
+        val entryIdx = entries.indexOfFirst { entry ->
+            when (entry) {
+                is TranscriptEntry.Single -> entry.message.id == target
+                is TranscriptEntry.Album -> entry.items.any { it.id == target }
+            }
+        }
+        if (entryIdx >= 0) {
+            val offset = if (!open.historyComplete) 1 else 0
+            listState.animateScrollToItem((entryIdx + offset).coerceAtLeast(0))
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -543,7 +577,6 @@ fun ConversationPane(
                     }
                 }
 
-                val entries = remember(open.messages) { buildTranscriptEntries(open.messages) }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     LazyColumn(
                         state = listState,
@@ -653,7 +686,7 @@ fun ConversationPane(
                             onClick = {
                                 scope.launch {
                                     val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                    listState.animateScrollToItem(last)
+                                    listState.animateScrollToItem(last, 100_000)
                                 }
                             },
                             shape = CircleShape,
