@@ -10,10 +10,20 @@ dependencies:
   - $compose.components.resources
   - $compose.preview
   - $compose.hotReload.runtimeApi
+  - $libs.compose.material.icons.core
   - $libs.androidx.lifecycle.viewmodel.compose
   - $libs.androidx.lifecycle.runtime.compose
+  - $kotlin.serialization.json
+
+dependencies@jvm:
+  - $libs.jna
+
+test-dependencies:
+  - $libs.kotlinx.coroutines.test
 
 settings:
+  kotlin:
+    serialization: enabled
   compose:
     enabled: true
     resources:
