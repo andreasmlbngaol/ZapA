@@ -22,6 +22,8 @@ test-dependencies:
   - $libs.kotlinx.coroutines.test
 
 settings:
+  jvm:
+    release: 21
   kotlin:
     serialization: enabled
   compose:

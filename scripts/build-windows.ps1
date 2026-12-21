@@ -47,6 +47,50 @@ Remove-Item -Recurse -Force $ExtractDir, $ZipTemp
 
 Copy-Item (Join-Path $RustDir "target\release\zapa_bridge.dll") (Join-Path $InputDir "native\zapa_bridge.dll")
 
+Write-Host "==> Verifying bundled JDK supports all JAR bytecode versions"
+$JdkHome = if ($env:JAVA_HOME) { $env:JAVA_HOME } else { Split-Path -Parent (Split-Path -Parent (Get-Command java).Source) }
+$ReleaseFile = Join-Path $JdkHome "release"
+if (-not (Test-Path $ReleaseFile)) {
+    throw "Could not locate JDK release file at $ReleaseFile"
+}
+$ReleaseText = Get-Content -Raw $ReleaseFile
+if ($ReleaseText -notmatch '(?m)^JAVA_VERSION="(\d+)') {
+    throw "Could not parse JAVA_VERSION from $ReleaseFile"
+}
+$RuntimeMajor = [int]$Matches[1]
+$MaxAllowed = $RuntimeMajor + 44
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$MaxFound = 0
+$Offender = ""
+$Buf = New-Object byte[] 8
+foreach ($Jar in Get-ChildItem -Path $InputDir -Filter "*.jar") {
+    $Zip = [System.IO.Compression.ZipFile]::OpenRead($Jar.FullName)
+    try {
+        foreach ($Entry in $Zip.Entries) {
+            if ($Entry.FullName.EndsWith(".class") -and -not $Entry.FullName.StartsWith("META-INF/versions/")) {
+                $Stream = $Entry.Open()
+                try {
+                    if ($Stream.Read($Buf, 0, 8) -eq 8) {
+                        $Major = ([int]$Buf[6] -shl 8) -bor [int]$Buf[7]
+                        if ($Major -gt $MaxFound) {
+                            $MaxFound = $Major
+                            $Offender = "$($Jar.Name):$($Entry.FullName)"
+                        }
+                    }
+                } finally {
+                    $Stream.Dispose()
+                }
+            }
+        }
+    } finally {
+        $Zip.Dispose()
+    }
+}
+if ($MaxFound -gt $MaxAllowed) {
+    throw "Bytecode major $MaxFound ($Offender) exceeds JDK $RuntimeMajor limit ($MaxAllowed)"
+}
+Write-Host "    OK: max bytecode major $MaxFound <= JDK $RuntimeMajor ($MaxAllowed)"
+
 $IconPath = Join-Path $ZapADir "desktopApp\resources\zapa_app_icon.ico"
 $ExtraArgs = @()
 if (Test-Path $IconPath) {

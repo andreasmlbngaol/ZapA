@@ -11,4 +11,5 @@ dependencies:
 settings:
   compose: enabled
   jvm:
+    release: 21
     mainClass: id.andreasmlbngaol.zap_a.MainKt

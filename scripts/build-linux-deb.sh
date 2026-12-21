@@ -55,6 +55,34 @@ jpackage \
   --java-options '-XX:MaxGCPauseMillis=100' \
   --dest "$OUT_DIR"
 
+echo "==> Verifying bundled runtime supports all JAR bytecode versions"
+python3 - "$OUT_DIR/zapa" <<'PY'
+import glob, os, re, struct, sys, zipfile
+
+app_dir = sys.argv[1]
+release_text = open(os.path.join(app_dir, "lib", "runtime", "release"), encoding="utf-8").read()
+m = re.search(r'^JAVA_VERSION="(\d+)', release_text, re.M)
+if not m:
+    sys.exit("ERROR: Could not parse JAVA_VERSION from bundled runtime release file")
+runtime_major = int(m.group(1))
+max_allowed = runtime_major + 44
+max_found = 0
+offender = None
+for jar in sorted(glob.glob(os.path.join(app_dir, "lib", "app", "*.jar"))):
+    with zipfile.ZipFile(jar) as z:
+        for name in z.namelist():
+            if name.endswith(".class") and not name.startswith("META-INF/versions/"):
+                data = z.read(name)
+                if len(data) >= 8:
+                    major = struct.unpack(">H", data[6:8])[0]
+                    if major > max_found:
+                        max_found = major
+                        offender = f"{os.path.basename(jar)}:{name}"
+if max_found > max_allowed:
+    sys.exit(f"ERROR: Bytecode major {max_found} ({offender}) exceeds bundled Java {runtime_major} limit ({max_allowed})")
+print(f"    OK: max bytecode major {max_found} <= bundled Java {runtime_major} ({max_allowed})")
+PY
+
 echo "==> Packaging .deb via jpackage"
 jpackage \
   --type deb \

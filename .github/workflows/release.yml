@@ -7,13 +7,18 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (without leading v, e.g. 0.1.0)"
+        description: "Release version (without leading v, e.g. 0.1.2)"
         required: true
-        default: "0.1.0"
+        default: "0.1.2"
       zap_m3_ref:
         description: "Branch/tag/commit of andreasmlbngaol/zap-m3"
         required: false
         default: "main"
+      force_rebuild_rust:
+        description: "Rebuild zapa-bridge even if prebuilt binaries exist for that zap-m3 commit"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -22,8 +27,64 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  resolve-bridge:
+    name: Resolve version and prebuilt engine
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      zap_m3_sha: ${{ steps.meta.outputs.zap_m3_sha }}
+      bridge_tag: ${{ steps.meta.outputs.bridge_tag }}
+      linux_ready: ${{ steps.meta.outputs.linux_ready }}
+      windows_ready: ${{ steps.meta.outputs.windows_ready }}
+    steps:
+      - name: Resolve release version and zap-m3 bridge cache
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.inputs.zap_m3_ref || 'main' }}
+          FORCE_REBUILD: ${{ github.event.inputs.force_rebuild_rust || 'false' }}
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${{ github.event.inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          SHA="$(gh api "repos/andreasmlbngaol/zap-m3/commits/${REF}" --jq '.sha')"
+          SHORT_SHA="${SHA:0:12}"
+          BRIDGE_TAG="bridge-${SHORT_SHA}"
+
+          LINUX_READY="false"
+          WINDOWS_READY="false"
+          ASSETS=""
+          if gh release view "$BRIDGE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            ASSETS="$(gh release view "$BRIDGE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+            if [[ "$FORCE_REBUILD" != "true" ]]; then
+              grep -qx "libzapa_bridge.so" <<< "$ASSETS" && LINUX_READY="true" || true
+              grep -qx "zapa_bridge.dll" <<< "$ASSETS" && WINDOWS_READY="true" || true
+            fi
+          fi
+
+          if [[ "$LINUX_READY" != "true" || "$WINDOWS_READY" != "true" ]]; then
+            if ! gh release view "$BRIDGE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release create "$BRIDGE_TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$GITHUB_SHA" \
+                --prerelease \
+                --title "Prebuilt zapa-bridge (${SHORT_SHA})" \
+                --notes "Cached native zapa-bridge release binaries for andreasmlbngaol/zap-m3 commit ${SHA}."
+            fi
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "zap_m3_sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "bridge_tag=${BRIDGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "linux_ready=${LINUX_READY}" >> "$GITHUB_OUTPUT"
+          echo "windows_ready=${WINDOWS_READY}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=${VERSION}, bridge_tag=${BRIDGE_TAG}, linux_ready=${LINUX_READY}, windows_ready=${WINDOWS_READY}"
+
   build-linux-deb:
     name: Build Linux .deb (x86_64)
+    needs: resolve-bridge
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout ZapA
@@ -31,14 +92,37 @@ jobs:
         with:
           path: ZapA
 
+      - name: Download prebuilt libzapa_bridge.so
+        if: needs.resolve-bridge.outputs.linux_ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIDGE_TAG: ${{ needs.resolve-bridge.outputs.bridge_tag }}
+        run: |
+          mkdir -p zap-m3/target/release
+          gh release download "$BRIDGE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "libzapa_bridge.so" \
+            --dir zap-m3/target/release \
+            --clobber
+          ls -lh zap-m3/target/release/libzapa_bridge.so
+
+      - name: Install lightweight .deb packaging dependencies
+        if: needs.resolve-bridge.outputs.linux_ready == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpipewire-0.3-0t64 libasound2t64 unzip fakeroot dpkg-dev
+
       - name: Checkout zap-m3 engine
+        if: needs.resolve-bridge.outputs.linux_ready != 'true'
         uses: actions/checkout@v4
         with:
           repository: andreasmlbngaol/zap-m3
-          ref: ${{ github.event.inputs.zap_m3_ref || 'main' }}
+          ref: ${{ needs.resolve-bridge.outputs.zap_m3_sha }}
           path: zap-m3
 
       - name: Install native build dependencies
+        if: needs.resolve-bridge.outputs.linux_ready != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -47,13 +131,30 @@ jobs:
             pkg-config unzip fakeroot dpkg-dev
 
       - name: Set up Rust toolchain
+        if: needs.resolve-bridge.outputs.linux_ready != 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo registry and target
+        if: needs.resolve-bridge.outputs.linux_ready != 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "zap-m3 -> target"
           key: linux-zapa-bridge
+
+      - name: Build optimized zapa-bridge (release)
+        if: needs.resolve-bridge.outputs.linux_ready != 'true'
+        working-directory: zap-m3
+        run: cargo build -p zapa-bridge --lib --release
+
+      - name: Upload prebuilt libzapa_bridge.so to bridge cache release
+        if: needs.resolve-bridge.outputs.linux_ready != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIDGE_TAG: ${{ needs.resolve-bridge.outputs.bridge_tag }}
+        run: |
+          gh release upload "$BRIDGE_TAG" zap-m3/target/release/libzapa_bridge.so \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
 
       - name: Set up JDK 21 (jpackage)
         uses: actions/setup-java@v4
@@ -61,24 +162,11 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Resolve version
-        id: ver
-        run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            echo "version=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build optimized zapa-bridge (release)
-        working-directory: zap-m3
-        run: cargo build -p zapa-bridge --lib --release
-
       - name: Build ZapA .deb package
         working-directory: ZapA
         env:
           ZAPFAST_DIR: ${{ github.workspace }}/zap-m3
-          ZAPA_VERSION: ${{ steps.ver.outputs.version }}
+          ZAPA_VERSION: ${{ needs.resolve-bridge.outputs.version }}
           SKIP_RUST_BUILD: "1"
         run: bash scripts/build-linux-deb.sh
 
@@ -91,6 +179,7 @@ jobs:
 
   build-windows-msi:
     name: Build Windows .msi (x86_64)
+    needs: resolve-bridge
     runs-on: windows-latest
     steps:
       - name: Checkout ZapA
@@ -98,23 +187,57 @@ jobs:
         with:
           path: ZapA
 
+      - name: Download prebuilt zapa_bridge.dll
+        if: needs.resolve-bridge.outputs.windows_ready == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIDGE_TAG: ${{ needs.resolve-bridge.outputs.bridge_tag }}
+        run: |
+          New-Item -ItemType Directory -Force -Path "zap-m3\target\release" | Out-Null
+          gh release download $env:BRIDGE_TAG `
+            --repo $env:GITHUB_REPOSITORY `
+            --pattern "zapa_bridge.dll" `
+            --dir "zap-m3\target\release" `
+            --clobber
+          Get-Item "zap-m3\target\release\zapa_bridge.dll" | Select-Object Name, Length
+
       - name: Checkout zap-m3 engine
+        if: needs.resolve-bridge.outputs.windows_ready != 'true'
         uses: actions/checkout@v4
         with:
           repository: andreasmlbngaol/zap-m3
-          ref: ${{ github.event.inputs.zap_m3_ref || 'main' }}
+          ref: ${{ needs.resolve-bridge.outputs.zap_m3_sha }}
           path: zap-m3
 
       - name: Set up Rust toolchain
+        if: needs.resolve-bridge.outputs.windows_ready != 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
 
       - name: Cache Cargo registry and target
+        if: needs.resolve-bridge.outputs.windows_ready != 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "zap-m3 -> target"
           key: windows-zapa-bridge
+
+      - name: Build optimized zapa-bridge (release)
+        if: needs.resolve-bridge.outputs.windows_ready != 'true'
+        working-directory: zap-m3
+        run: cargo build -p zapa-bridge --lib --release
+
+      - name: Upload prebuilt zapa_bridge.dll to bridge cache release
+        if: needs.resolve-bridge.outputs.windows_ready != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIDGE_TAG: ${{ needs.resolve-bridge.outputs.bridge_tag }}
+        run: |
+          gh release upload $env:BRIDGE_TAG "zap-m3\target\release\zapa_bridge.dll" `
+            --repo $env:GITHUB_REPOSITORY `
+            --clobber
 
       - name: Set up JDK 21 (jpackage)
         uses: actions/setup-java@v4
@@ -130,27 +253,13 @@ jobs:
             echo "C:\Program Files (x86)\WiX Toolset v3.11\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           }
 
-      - name: Resolve version
-        id: ver
-        shell: pwsh
-        run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            "version=${{ github.event.inputs.version }}" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          } else {
-            "version=$($env:GITHUB_REF_NAME -replace '^v','')" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          }
-
-      - name: Build optimized zapa-bridge (release)
-        working-directory: zap-m3
-        run: cargo build -p zapa-bridge --lib --release
-
       - name: Build ZapA .msi installer
         working-directory: ZapA
         shell: pwsh
         run: |
           .\scripts\build-windows.ps1 `
             -RustDir "$env:GITHUB_WORKSPACE\zap-m3" `
-            -Version "${{ steps.ver.outputs.version }}" `
+            -Version "${{ needs.resolve-bridge.outputs.version }}" `
             -PackageType msi `
             -SkipRustBuild
 
