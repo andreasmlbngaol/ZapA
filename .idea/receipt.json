@@ -1,0 +1,20 @@
+{
+    "spec": {
+        "template_id": "kmt",
+        "parameters": {
+            "utm_source": "other",
+            "utm_medium": "other",
+            "utm_campaign": "other"
+        },
+        "targets": {
+            "desktop": {
+                "ui": [
+                    "compose"
+                ]
+            }
+        },
+        "include_tests": true,
+        "build_system": "kotlin"
+    },
+    "timestamp": "2026-12-21T13:34:14.911883367Z"
+}
