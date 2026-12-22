@@ -48,6 +48,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -108,7 +109,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢")
 
 /**
  * Main conversation workspace mirroring AGent's airy M3 Expressive ChatMainPane:
@@ -222,6 +223,13 @@ fun ConversationPane(
     val composerPadding = if (showBackButton) 12.dp else 28.dp
     var albumViewerItems by remember { mutableStateOf<List<MessageDto>?>(null) }
     var albumViewerIndex by remember { mutableStateOf(0) }
+    var reactPickerTarget by remember(open.chat.id) { mutableStateOf<MessageDto?>(null) }
+    val openMoreReactions: (MessageDto) -> Unit = { target ->
+        reactPickerTarget = target
+        if (state.picker == null || state.picker.tab != "emoji") {
+            repository.cmd("togglePicker") { put("tab", "emoji") }
+        }
+    }
 
     val showScrollToBottom by remember { derivedStateOf { listState.canScrollForward } }
     val lastMessage = open.messages.lastOrNull()
@@ -532,6 +540,7 @@ fun ConversationPane(
                     },
                     repository = repository,
                     horizontalPadding = composerPadding,
+                    hideComposerPicker = reactPickerTarget != null,
                 )
             },
         ) { padding ->
@@ -646,6 +655,7 @@ fun ConversationPane(
                                             groupedBottom = sameNext,
                                             isSelecting = open.selection.isNotEmpty(),
                                             isSelected = open.selection.contains(entry.message.id),
+                                            onMoreReactions = { openMoreReactions(entry.message) },
                                         )
                                     }
                                 }
@@ -719,8 +729,46 @@ fun ConversationPane(
                 items = albumItems,
                 index = albumViewerIndex.coerceIn(0, albumItems.lastIndex),
                 onIndexChange = { albumViewerIndex = it },
+                repository = repository,
                 onDismiss = { albumViewerItems = null },
             )
+        }
+
+        reactPickerTarget?.let { target ->
+            val dismissReactPicker = {
+                reactPickerTarget = null
+                repository.cmd("closePicker")
+            }
+            Dialog(onDismissRequest = dismissReactPicker) {
+                val picker = state.picker?.takeIf { it.tab == "emoji" }
+                if (picker != null) {
+                    PickerPanel(
+                        picker = picker,
+                        repository = repository,
+                        emojiOnly = true,
+                        onPickEmoji = { em ->
+                            repository.cmd("react") {
+                                put("chat", target.chat)
+                                put("message", target.id)
+                                put("emoji", em)
+                            }
+                            dismissReactPicker()
+                        },
+                        onClose = dismissReactPicker,
+                        modifier = Modifier.width(390.dp),
+                    )
+                } else {
+                    Surface(
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.width(390.dp).height(180.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            LoadingIndicator(modifier = Modifier.size(30.dp))
+                        }
+                    }
+                }
+            }
         }
 
         if (isDraggingFiles) {
@@ -774,6 +822,7 @@ private fun ExpressiveMessageRow(
     groupedBottom: Boolean,
     isSelecting: Boolean,
     isSelected: Boolean,
+    onMoreReactions: () -> Unit,
 ) {
     val ext = LocalZapColors.current
     val density = LocalDensity.current
@@ -881,27 +930,35 @@ private fun ExpressiveMessageRow(
                 onDismissMenu = { menuOpen = false },
                 msg = msg,
                 repository = repository,
+                onMoreReactions = onMoreReactions,
             )
         }
 
-        Column(
-            horizontalAlignment = if (msg.fromMe) Alignment.End else Alignment.Start,
+        val hasReactions = msg.reactions.isNotEmpty()
+        Box(
             modifier = Modifier.widthIn(max = 600.dp),
         ) {
             Surface(
                 shape = shape,
                 color = if (isBorderless) Color.Transparent else bubbleColor,
-                modifier = if (!msg.isLocal && !isSelecting) {
-                    Modifier.doubleClickReplyDetector(key = msg.id, onDoubleClick = triggerReply)
-                } else {
-                    Modifier
-                },
+                modifier = Modifier
+                    .align(if (msg.fromMe) Alignment.TopEnd else Alignment.TopStart)
+                    .padding(bottom = if (hasReactions) 11.dp else 0.dp)
+                    .then(
+                        if (!msg.isLocal && !isSelecting) {
+                            Modifier.doubleClickReplyDetector(key = msg.id, onDoubleClick = triggerReply)
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 Column(
-                    modifier = Modifier.padding(
-                        horizontal = if (isBorderless) 4.dp else 16.dp,
-                        vertical = if (isBorderless) 4.dp else 11.dp,
-                    ),
+                    modifier = Modifier
+                        .width(IntrinsicSize.Max)
+                        .padding(
+                            horizontal = if (isBorderless) 4.dp else 16.dp,
+                            vertical = if (isBorderless) 4.dp else 11.dp,
+                        ),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (msg.forwarded) {
@@ -916,16 +973,18 @@ private fun ExpressiveMessageRow(
                     }
                     if (msg.showSenderName && !groupedTop) {
                         val senderTint = groupSenderColor(msg.sender, isDarkCanvas)
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = senderTint.copy(alpha = if (isDarkCanvas) 0.16f else 0.12f),
-                        ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = msg.senderName,
-                                style = MaterialTheme.typography.labelSmallEmphasized,
+                                style = MaterialTheme.typography.labelMediumEmphasized,
                                 color = senderTint,
                                 maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(bottom = 4.dp),
+                            )
+                            HorizontalDivider(
+                                thickness = 0.75.dp,
+                                color = textColor.copy(alpha = if (isDarkCanvas) 0.14f else 0.10f),
                             )
                         }
                     }
@@ -939,21 +998,26 @@ private fun ExpressiveMessageRow(
                             },
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.62f),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .width(3.dp)
-                                        .height(28.dp)
+                                        .fillMaxHeight()
+                                        .heightIn(min = 26.dp)
                                         .clip(CircleShape)
                                         .background(ext.bubbleQuoteBar),
                                 )
-                                Column {
-                                    Text(q.senderName, style = MaterialTheme.typography.labelSmallEmphasized, color = ext.bubbleQuoteBar, maxLines = 1)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(q.senderName, style = MaterialTheme.typography.labelSmallEmphasized, color = ext.bubbleQuoteBar, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(q.summary, style = MaterialTheme.typography.bodySmall, color = textColor.copy(alpha = 0.8f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -1033,7 +1097,7 @@ private fun ExpressiveMessageRow(
                                     .background(Color.Black.copy(alpha = 0.72f))
                                     .clickable {
                                         val path = msg.media?.path
-                                        if (path != null) repository.cmd("playVideo") { put("message", msg.id); put("path", path) }
+                                        if (path != null) repository.cmd("expandVideo") { put("message", msg.id); put("path", path) }
                                         else repository.cmd("download") { put("chat", msg.chat); put("message", msg.id) }
                                     },
                                 contentAlignment = Alignment.Center,
@@ -1434,9 +1498,14 @@ private fun ExpressiveMessageRow(
                 }
             }
 
-            if (msg.reactions.isNotEmpty()) {
+            if (hasReactions) {
                 val grouped = remember(msg.reactions) { msg.reactions.groupBy { it.emoji } }
-                Row(modifier = Modifier.padding(top = 3.dp, start = 8.dp, end = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .align(if (msg.fromMe) Alignment.BottomEnd else Alignment.BottomStart)
+                        .padding(horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     grouped.forEach { (emoji, list) ->
                         val mine = list.any { it.fromMe }
                         Surface(
@@ -1445,11 +1514,13 @@ private fun ExpressiveMessageRow(
                             },
                             shape = CircleShape,
                             color = if (mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.5.dp, ext.chatCanvas),
+                            shadowElevation = 1.dp,
                         ) {
                             Text(
                                 if (list.size > 1) "$emoji ${list.size}" else emoji,
                                 style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
                             )
                         }
                     }
@@ -1465,6 +1536,7 @@ private fun ExpressiveMessageRow(
                 onDismissMenu = { menuOpen = false },
                 msg = msg,
                 repository = repository,
+                onMoreReactions = onMoreReactions,
             )
         }
         }
@@ -1473,6 +1545,7 @@ private fun ExpressiveMessageRow(
             onDismiss = { contextMenuOpen = false },
             msg = msg,
             repository = repository,
+            onMoreReactions = onMoreReactions,
             offset = contextMenuOffset,
         )
     }
@@ -1514,6 +1587,7 @@ private fun QuietBubbleActions(
     onDismissMenu: () -> Unit,
     msg: MessageDto,
     repository: ZapRepository,
+    onMoreReactions: () -> Unit,
 ) {
     Box(
         modifier = Modifier
@@ -1533,7 +1607,7 @@ private fun QuietBubbleActions(
                 modifier = Modifier.size(18.dp),
             )
         }
-        MessageActionsMenu(menuOpen, onDismissMenu, msg, repository)
+        MessageActionsMenu(menuOpen, onDismissMenu, msg, repository, onMoreReactions)
     }
 }
 
@@ -1607,6 +1681,7 @@ private fun MessageActionsMenu(
     onDismiss: () -> Unit,
     msg: MessageDto,
     repository: ZapRepository,
+    onMoreReactions: () -> Unit,
     offset: DpOffset = DpOffset.Zero,
 ) {
     DropdownMenu(
@@ -1617,10 +1692,15 @@ private fun MessageActionsMenu(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         if (!msg.isLocal) {
-            Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 QUICK_REACTIONS.forEach { emoji ->
                     Text(
                         emoji,
+                        fontSize = 18.sp,
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable {
@@ -1629,6 +1709,26 @@ private fun MessageActionsMenu(
                             }
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                     )
+                }
+                ZapTooltip("More reactions") {
+                    Surface(
+                        onClick = {
+                            onDismiss()
+                            onMoreReactions()
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.Add,
+                                contentDescription = "More reactions",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
                 }
             }
             DropdownMenuItem(
@@ -1742,6 +1842,7 @@ private fun FloatingComposerBar(
     onPickMention: (id.andreasmlbngaol.zap_a.data.ContactDto) -> Unit,
     repository: ZapRepository,
     horizontalPadding: androidx.compose.ui.unit.Dp,
+    hideComposerPicker: Boolean = false,
 ) {
     var attachMenuOpen by remember { mutableStateOf(false) }
     var lastReply by remember(open.chat.id) { mutableStateOf(open.replyTo) }
@@ -1863,8 +1964,10 @@ private fun FloatingComposerBar(
                     }
                 }
 
-                state.picker?.let { picker ->
-                    PickerPanel(picker = picker, repository = repository)
+                if (!hideComposerPicker) {
+                    state.picker?.let { picker ->
+                        PickerPanel(picker = picker, repository = repository)
+                    }
                 }
 
                 val rec = state.recording
@@ -2454,17 +2557,22 @@ private fun MediaAlbumBubble(
             ) {
                 if (first.showSenderName && !groupedTop) {
                     val senderTint = groupSenderColor(first.sender, isDarkCanvas)
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = senderTint.copy(alpha = if (isDarkCanvas) 0.16f else 0.12f),
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Text(
                             text = first.senderName,
-                            style = MaterialTheme.typography.labelSmallEmphasized,
+                            style = MaterialTheme.typography.labelMediumEmphasized,
                             color = senderTint,
                             maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                        HorizontalDivider(
+                            thickness = 0.75.dp,
+                            color = textColor.copy(alpha = if (isDarkCanvas) 0.14f else 0.10f),
                         )
                     }
                 }
@@ -2590,11 +2698,14 @@ private fun AlbumViewerOverlay(
     items: List<MessageDto>,
     index: Int,
     onIndexChange: (Int) -> Unit,
+    repository: ZapRepository,
     onDismiss: () -> Unit,
 ) {
     val msg = items[index]
     val isVid = msg.kind == "video" || msg.kind == "gif"
     val focusRequester = remember { FocusRequester() }
+    var zoom by remember(index, msg.id) { mutableStateOf(1f) }
+    var pan by remember(index, msg.id) { mutableStateOf(Offset.Zero) }
     val bmp by produceState<ImageBitmap?>(initialValue = null, msg.media?.path, msg.thumbnailB64, isVid) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             when {
@@ -2632,6 +2743,26 @@ private fun AlbumViewerOverlay(
                             if (index < items.lastIndex) onIndexChange(index + 1)
                             true
                         }
+                        Key.Equals, Key.NumPadAdd -> {
+                            if (!isVid) {
+                                zoom = (zoom * 1.25f).coerceIn(1f, 5f)
+                                true
+                            } else false
+                        }
+                        Key.Minus, Key.NumPadSubtract -> {
+                            if (!isVid) {
+                                zoom = (zoom / 1.25f).coerceIn(1f, 5f)
+                                if (zoom <= 1.01f) pan = Offset.Zero
+                                true
+                            } else false
+                        }
+                        Key.Zero, Key.NumPad0 -> {
+                            if (!isVid) {
+                                zoom = 1f
+                                pan = Offset.Zero
+                                true
+                            } else false
+                        }
                         Key.Escape -> {
                             onDismiss()
                             true
@@ -2656,8 +2787,10 @@ private fun AlbumViewerOverlay(
                     style = MaterialTheme.typography.titleMediumEmphasized,
                     color = Color.White,
                 )
-                FilledTonalIconButton(onClick = onDismiss, shapes = IconButtonDefaults.shapes()) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close")
+                ZapTooltip("Close (Esc)", below = true) {
+                    FilledTonalIconButton(onClick = onDismiss, shapes = IconButtonDefaults.shapes()) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close")
+                    }
                 }
             }
 
@@ -2665,7 +2798,7 @@ private fun AlbumViewerOverlay(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .fillMaxWidth(0.76f)
-                    .fillMaxHeight(0.84f)
+                    .fillMaxHeight(0.82f)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -2674,16 +2807,33 @@ private fun AlbumViewerOverlay(
                 contentAlignment = Alignment.Center,
             ) {
                 if (bmp != null) {
-                    Image(
-                        bmp!!,
-                        contentDescription = msg.caption ?: msg.kind,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    if (isVid) {
+                        Image(
+                            bmp!!,
+                            contentDescription = msg.caption ?: msg.kind,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        ZoomableMediaImage(
+                            bitmap = bmp!!,
+                            contentDescription = msg.caption ?: msg.kind,
+                            zoom = zoom,
+                            pan = pan,
+                            onZoomChange = { z, p -> zoom = z; pan = p },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
                 if (isVid && msg.media?.path != null) {
                     FilledIconButton(
-                        onClick = { openLocalFileWithSystem(msg.media.path) },
+                        onClick = {
+                            onDismiss()
+                            repository.cmd("expandVideo") {
+                                put("message", msg.id)
+                                put("path", msg.media.path)
+                            }
+                        },
                         shapes = IconButtonDefaults.shapes(),
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = Color.Black.copy(alpha = 0.65f),
@@ -2691,7 +2841,7 @@ private fun AlbumViewerOverlay(
                         ),
                         modifier = Modifier.size(68.dp),
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Open video", modifier = Modifier.size(36.dp))
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play video", modifier = Modifier.size(36.dp))
                     }
                 }
             }
@@ -2749,17 +2899,43 @@ private fun AlbumViewerOverlay(
                 }
             }
 
-            msg.caption?.takeIf { it.isNotBlank() }?.let { cap ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color.Black.copy(alpha = 0.6f),
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
-                ) {
-                    Text(
-                        cap,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 8.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                msg.caption?.takeIf { it.isNotBlank() }?.let { cap ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.Black.copy(alpha = 0.6f),
+                    ) {
+                        Text(
+                            cap,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                if (!isVid && bmp != null) {
+                    ZoomControlsPill(
+                        zoom = zoom,
+                        onZoomOut = {
+                            zoom = (zoom / 1.25f).coerceIn(1f, 5f)
+                            if (zoom <= 1.01f) pan = Offset.Zero
+                        },
+                        onReset = {
+                            zoom = 1f
+                            pan = Offset.Zero
+                        },
+                        onZoomIn = { zoom = (zoom * 1.25f).coerceIn(1f, 5f) },
                     )
                 }
             }

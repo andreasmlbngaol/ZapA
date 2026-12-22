@@ -5,6 +5,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,8 +16,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,21 +27,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import id.andreasmlbngaol.zap_a.data.ImagePreviewDto
+import id.andreasmlbngaol.zap_a.data.VideoPlayerDto
 import id.andreasmlbngaol.zap_a.data.ZapRepository
 import id.andreasmlbngaol.zap_a.data.ZapSnapshot
 import id.andreasmlbngaol.zap_a.ui.components.AppIcons
 import id.andreasmlbngaol.zap_a.ui.components.ZapAvatar
+import id.andreasmlbngaol.zap_a.ui.components.ZapTooltip
+import id.andreasmlbngaol.zap_a.ui.components.formatDuration
 import id.andreasmlbngaol.zap_a.ui.components.formatTimestamp
 import id.andreasmlbngaol.zap_a.ui.components.loadBitmapFromFile
 import id.andreasmlbngaol.zap_a.ui.theme.AccentRose
@@ -971,17 +987,190 @@ private fun ConfirmDialog(
     )
 }
 
+private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "3gp")
+
+private fun isVideoPath(path: String): Boolean {
+    val ext = path.substringAfterLast('.', "").lowercase()
+    return ext in VIDEO_EXTENSIONS
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ImagePreviewOverlay(path: String, repository: ZapRepository) {
-    val bmp = remember(path) { loadImageBitmapAnyFormat(path) ?: loadBitmapFromFile(path) }
+internal fun ZoomControlsPill(
+    zoom: Float,
+    onZoomOut: () -> Unit,
+    onReset: () -> Unit,
+    onZoomIn: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = CircleShape,
+        color = Color.Black.copy(alpha = 0.68f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            ZapTooltip("Zoom out (-)") {
+                IconButton(
+                    onClick = onZoomOut,
+                    enabled = zoom > 1.01f,
+                    shapes = IconButtonDefaults.shapes(),
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Text("−", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            ZapTooltip("Reset zoom (0)") {
+                TextButton(
+                    onClick = onReset,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(30.dp),
+                ) {
+                    Text(
+                        "${(zoom * 100f).toInt()}%",
+                        style = MaterialTheme.typography.labelMediumEmphasized,
+                        color = Color.White,
+                    )
+                }
+            }
+            ZapTooltip("Zoom in (+)") {
+                IconButton(
+                    onClick = onZoomIn,
+                    enabled = zoom < 4.99f,
+                    shapes = IconButtonDefaults.shapes(),
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Zoom in", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+internal fun clampZoomPan(pan: Offset, zoom: Float, size: IntSize): Offset {
+    if (zoom <= 1.01f || size.width <= 0 || size.height <= 0) return Offset.Zero
+    val maxX = (size.width * (zoom - 1f)) / 2f
+    val maxY = (size.height * (zoom - 1f)) / 2f
+    return Offset(pan.x.coerceIn(-maxX, maxX), pan.y.coerceIn(-maxY, maxY))
+}
+
+@Composable
+internal fun ZoomableMediaImage(
+    bitmap: ImageBitmap,
+    contentDescription: String,
+    zoom: Float,
+    pan: Offset,
+    onZoomChange: (Float, Offset) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val currentZoom by rememberUpdatedState(zoom)
+    val currentPan by rememberUpdatedState(pan)
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .onSizeChanged { boxSize = it }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Scroll) {
+                            val change = event.changes.firstOrNull() ?: continue
+                            val dy = change.scrollDelta.y
+                            if (dy != 0f) {
+                                val factor = if (dy < 0f) 1.18f else 1f / 1.18f
+                                val nextZoom = (currentZoom * factor).coerceIn(1f, 5f)
+                                val nextPan = clampZoomPan(currentPan, nextZoom, boxSize)
+                                onZoomChange(nextZoom, nextPan)
+                                change.consume()
+                            }
+                        }
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        val nextZoom = if (currentZoom > 1.05f) 1f else 2.5f
+                        onZoomChange(nextZoom, Offset.Zero)
+                    },
+                )
+            }
+            .pointerInput(Unit) {
+                detectDragGestures { change, dragAmount ->
+                    if (currentZoom > 1.01f) {
+                        change.consume()
+                        val nextPan = clampZoomPan(currentPan + dragAmount, currentZoom, boxSize)
+                        onZoomChange(currentZoom, nextPan)
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = zoom
+                    scaleY = zoom
+                    translationX = pan.x
+                    translationY = pan.y
+                },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun ImagePreviewOverlay(
+    preview: ImagePreviewDto,
+    videoPlayer: VideoPlayerDto?,
+    videoFrame: ImageBitmap?,
+    repository: ZapRepository,
+) {
+    val activeVideo = videoPlayer?.takeIf { it.messageId == preview.messageId }
+    val isVideo = activeVideo != null || isVideoPath(preview.path)
+    val videoPath = activeVideo?.path?.takeIf { it.isNotBlank() } ?: preview.path
+    val bmp = remember(preview.path, isVideo) {
+        if (isVideo) null else loadImageBitmapAnyFormat(preview.path) ?: loadBitmapFromFile(preview.path)
+    }
+    val videoPoster by produceState<ImageBitmap?>(initialValue = null, videoPath, isVideo) {
+        value = if (isVideo && videoPath.isNotBlank()) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                loadVideoPosterFrame(videoPath)
+            }
+        } else null
+    }
     val focusRequester = remember { FocusRequester() }
     val close = { repository.cmd("closeImagePreview") }
+
+    var zoom by remember(preview.messageId, preview.path) { mutableStateOf(1f) }
+    var pan by remember(preview.messageId, preview.path) { mutableStateOf(Offset.Zero) }
+    var isScrubbing by remember(preview.messageId) { mutableStateOf(false) }
+    var scrubFraction by remember(preview.messageId) { mutableStateOf(0f) }
+
+    val togglePlay: () -> Unit = {
+        if (videoPath.isNotBlank()) {
+            repository.cmd("playVideo") {
+                put("message", preview.messageId)
+                put("path", videoPath)
+            }
+        }
+    }
+
     Dialog(
         onDismissRequest = close,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        LaunchedEffect(Unit) {
+        LaunchedEffect(preview.messageId, preview.path) {
             try {
                 focusRequester.requestFocus()
             } catch (_: IllegalStateException) {
@@ -990,7 +1179,7 @@ fun ImagePreviewOverlay(path: String, repository: ZapRepository) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.88f))
+                .background(Color.Black.copy(alpha = 0.9f))
                 .focusRequester(focusRequester)
                 .focusable()
                 .onPreviewKeyEvent { ev ->
@@ -1003,6 +1192,32 @@ fun ImagePreviewOverlay(path: String, repository: ZapRepository) {
                         Key.DirectionRight -> {
                             repository.cmd("viewerStep") { put("delta", 1) }
                             true
+                        }
+                        Key.Spacebar -> {
+                            if (isVideo) {
+                                togglePlay()
+                                true
+                            } else false
+                        }
+                        Key.Equals, Key.NumPadAdd -> {
+                            if (!isVideo) {
+                                zoom = (zoom * 1.25f).coerceIn(1f, 5f)
+                                true
+                            } else false
+                        }
+                        Key.Minus, Key.NumPadSubtract -> {
+                            if (!isVideo) {
+                                zoom = (zoom / 1.25f).coerceIn(1f, 5f)
+                                if (zoom <= 1.01f) pan = Offset.Zero
+                                true
+                            } else false
+                        }
+                        Key.Zero, Key.NumPad0 -> {
+                            if (!isVideo) {
+                                zoom = 1f
+                                pan = Offset.Zero
+                                true
+                            } else false
                         }
                         Key.Escape -> {
                             close()
@@ -1017,11 +1232,153 @@ fun ImagePreviewOverlay(path: String, repository: ZapRepository) {
                     onClick = close,
                 ),
         ) {
-            if (bmp != null) {
+            if (isVideo) {
+                val frame = if (activeVideo != null) (videoFrame ?: videoPoster) else videoPoster
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .fillMaxWidth(0.76f)
+                        .fillMaxWidth(0.84f)
+                        .fillMaxHeight(0.76f)
+                        .padding(bottom = 24.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = togglePlay,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (frame != null) {
+                        Image(
+                            bitmap = frame,
+                            contentDescription = "Video",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        LoadingIndicator(color = Color.White, modifier = Modifier.size(36.dp))
+                    }
+                    if (activeVideo?.loading == true) {
+                        LoadingIndicator(color = Color.White, modifier = Modifier.size(36.dp))
+                    } else if (activeVideo?.playing != true) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.6f),
+                            modifier = Modifier.size(64.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play video", tint = Color.White, modifier = Modifier.size(36.dp))
+                            }
+                        }
+                    }
+                }
+
+                // Bottom floating video timeline and playback controls
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.74f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 28.dp, vertical = 20.dp)
+                        .widthIn(max = 780.dp)
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                ) {
+                    val total = activeVideo?.totalSecs ?: 0f
+                    val liveFraction = if (total > 0f) ((activeVideo?.positionSecs ?: 0f) / total).coerceIn(0f, 1f) else 0f
+                    val shownFraction = if (isScrubbing) scrubFraction else liveFraction
+                    val shownSecs = if (isScrubbing) scrubFraction * total else (activeVideo?.positionSecs ?: 0f)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ZapTooltip(if (activeVideo?.playing == true) "Pause (Space)" else "Play (Space)") {
+                            IconButton(
+                                onClick = togglePlay,
+                                shapes = IconButtonDefaults.shapes(),
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    if (activeVideo?.playing == true) AppIcons.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (activeVideo?.playing == true) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            formatDuration(shownSecs.toLong()),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.9f),
+                        )
+                        Slider(
+                            value = shownFraction,
+                            onValueChange = { next ->
+                                isScrubbing = true
+                                scrubFraction = next.coerceIn(0f, 1f)
+                            },
+                            onValueChangeFinished = {
+                                val target = scrubFraction.coerceIn(0f, 1f)
+                                if (activeVideo != null && total > 0f) {
+                                    repository.cmd("seekVideo") {
+                                        put("message", activeVideo.messageId)
+                                        put("fraction", target)
+                                    }
+                                }
+                                isScrubbing = false
+                            },
+                            enabled = activeVideo != null && total > 0f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.28f),
+                            ),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            formatDuration(total.toLong()),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.72f),
+                        )
+                        ZapTooltip(if (activeVideo?.muted == true) "Unmute" else "Mute") {
+                            IconButton(
+                                onClick = { repository.cmd("toggleVideoSound") },
+                                shapes = IconButtonDefaults.shapes(),
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    if (activeVideo?.muted == true) AppIcons.VolumeOff else AppIcons.VolumeUp,
+                                    contentDescription = if (activeVideo?.muted == true) "Unmute" else "Mute",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+                        ZapTooltip("Playback speed") {
+                            TextButton(
+                                onClick = { repository.cmd("cycleVideoSpeed") },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(32.dp),
+                            ) {
+                                val spd = activeVideo?.speed ?: 1f
+                                val label = if (spd == spd.toInt().toFloat()) "${spd.toInt()}x" else "${spd}x"
+                                Text(label, style = MaterialTheme.typography.labelMediumEmphasized, color = Color.White)
+                            }
+                        }
+                    }
+                }
+            } else if (bmp != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth(0.78f)
                         .fillMaxHeight(0.84f)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -1030,15 +1387,45 @@ fun ImagePreviewOverlay(path: String, repository: ZapRepository) {
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Image(bmp, contentDescription = "Preview", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    ZoomableMediaImage(
+                        bitmap = bmp,
+                        contentDescription = "Preview",
+                        zoom = zoom,
+                        pan = pan,
+                        onZoomChange = { z, p -> zoom = z; pan = p },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
+                ZoomControlsPill(
+                    zoom = zoom,
+                    onZoomOut = {
+                        zoom = (zoom / 1.25f).coerceIn(1f, 5f)
+                        if (zoom <= 1.01f) pan = Offset.Zero
+                    },
+                    onReset = {
+                        zoom = 1f
+                        pan = Offset.Zero
+                    },
+                    onZoomIn = { zoom = (zoom * 1.25f).coerceIn(1f, 5f) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 22.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                )
             }
-            FilledTonalIconButton(
-                onClick = close,
-                shapes = IconButtonDefaults.shapes(),
-                modifier = Modifier.align(Alignment.TopEnd).padding(20.dp),
-            ) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close")
+
+            ZapTooltip("Close (Esc)", below = true) {
+                FilledTonalIconButton(
+                    onClick = close,
+                    shapes = IconButtonDefaults.shapes(),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(20.dp),
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close")
+                }
             }
             Box(
                 modifier = Modifier

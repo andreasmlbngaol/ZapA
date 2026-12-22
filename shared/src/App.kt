@@ -176,7 +176,14 @@ fun WindowScope.ZapDesktopApp(
 
                     // Dialogs & Media Overlays
                     ZapDialogs(state = state, repository = repository)
-                    state.imagePreview?.let { ImagePreviewOverlay(it.path, repository) }
+                    state.imagePreview?.let {
+                        ImagePreviewOverlay(
+                            preview = it,
+                            videoPlayer = state.videoPlayer,
+                            videoFrame = videoFrame,
+                            repository = repository,
+                        )
+                    }
                     state.stickerPreview?.let { StickerPreviewOverlay(it, repository) }
 
                     // Toast stack

@@ -52,6 +52,9 @@ fun PickerPanel(
     picker: PickerDto,
     repository: ZapRepository,
     modifier: Modifier = Modifier,
+    emojiOnly: Boolean = false,
+    onPickEmoji: ((String) -> Unit)? = null,
+    onClose: (() -> Unit)? = null,
 ) {
     var selectedGroupId by remember { mutableStateOf("smileys") }
     Surface(
@@ -61,18 +64,30 @@ fun PickerPanel(
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("emoji" to "Emoji", "gifs" to "GIFs", "stickers" to "Stickers").forEach { (key, label) ->
-                    FilterChip(
-                        selected = picker.tab == key,
-                        onClick = { repository.cmd("togglePicker") { put("tab", key) } },
-                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                        shape = RoundedCornerShape(14.dp),
+                if (emojiOnly) {
+                    Text(
+                        text = "React with emoji",
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(start = 4.dp),
                     )
+                } else {
+                    listOf("emoji" to "Emoji", "gifs" to "GIFs", "stickers" to "Stickers").forEach { (key, label) ->
+                        FilterChip(
+                            selected = picker.tab == key,
+                            onClick = { repository.cmd("togglePicker") { put("tab", key) } },
+                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                    }
                 }
                 Spacer(Modifier.weight(1f))
                 ZapTooltip("Close picker") {
                     IconButton(
-                        onClick = { repository.cmd("closePicker") },
+                        onClick = {
+                            if (onClose != null) onClose()
+                            else repository.cmd("closePicker")
+                        },
                         shapes = IconButtonDefaults.shapes(),
                         modifier = Modifier.size(34.dp),
                     ) {
@@ -192,7 +207,10 @@ fun PickerPanel(
                                     modifier = Modifier
                                         .size(40.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .clickable { repository.cmd("insertEmoji") { put("emoji", em) } },
+                                        .clickable {
+                                            if (onPickEmoji != null) onPickEmoji(em)
+                                            else repository.cmd("insertEmoji") { put("emoji", em) }
+                                        },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(em, fontSize = 22.sp)
