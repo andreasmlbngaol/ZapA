@@ -1,7 +1,7 @@
 # Build ZapA for Windows (x86_64) as an installer/app-image with bundled Rust engine.
 param(
     [string]$RustDir = "$env:USERPROFILE\Code\rust\zap-m3",
-    [string]$Version = "0.1.0",
+    [string]$Version = "0.1.3",
     [ValidateSet("msi", "exe", "app-image")]
     [string]$PackageType = "msi",
     [switch]$SkipRustBuild

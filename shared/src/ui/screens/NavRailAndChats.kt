@@ -37,8 +37,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import id.andreasmlbngaol.zap_a.PlatformLazyVerticalScrollbar
 import id.andreasmlbngaol.zap_a.data.ChatDto
 import id.andreasmlbngaol.zap_a.data.LinkStatusDto
@@ -86,7 +88,7 @@ fun DesktopCollapsibleSidebar(
     modifier: Modifier = Modifier,
 ) {
     val railWidth by animateDpAsState(
-        targetValue = if (expanded) 388.dp else 96.dp,
+        targetValue = if (expanded) 388.dp else 104.dp,
         animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
         label = "zapSidebarWidth",
     )
@@ -530,7 +532,7 @@ fun DesktopCollapsibleSidebar(
                             ZapTooltip(chat.name) {
                                 Box(
                                     modifier = Modifier
-                                        .size(64.dp)
+                                        .width(82.dp)
                                         .pointerInput(chat.id) {
                                             awaitPointerEventScope {
                                                 while (true) {
@@ -548,10 +550,10 @@ fun DesktopCollapsibleSidebar(
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(
+                                    Column(
                                         modifier = Modifier
-                                            .size(60.dp)
-                                            .clip(RoundedCornerShape(18.dp))
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
                                             .background(
                                                 if (selected) MaterialTheme.colorScheme.primaryContainer
                                                 else MaterialTheme.colorScheme.surfaceContainerLow,
@@ -565,15 +567,33 @@ fun DesktopCollapsibleSidebar(
                                                 } else {
                                                     Modifier
                                                 },
-                                            ),
-                                        contentAlignment = Alignment.Center,
+                                            )
+                                            .padding(horizontal = 5.dp, vertical = 7.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         ZapAvatar(
                                             name = chat.name,
                                             id = chat.id,
                                             avatarPath = chat.avatar,
                                             isGroup = chat.kind == "group",
-                                            size = 50.dp,
+                                            size = 44.dp,
+                                        )
+                                        Text(
+                                            text = chat.name,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.5.sp,
+                                                lineHeight = 12.sp,
+                                            ),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth(),
                                         )
                                     }
 

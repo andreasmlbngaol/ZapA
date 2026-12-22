@@ -5,6 +5,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -43,7 +45,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import id.andreasmlbngaol.zap_a.data.ImagePreviewDto
@@ -994,63 +995,6 @@ private fun isVideoPath(path: String): Boolean {
     return ext in VIDEO_EXTENSIONS
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-internal fun ZoomControlsPill(
-    zoom: Float,
-    onZoomOut: () -> Unit,
-    onReset: () -> Unit,
-    onZoomIn: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        shape = CircleShape,
-        color = Color.Black.copy(alpha = 0.68f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-        modifier = modifier,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            ZapTooltip("Zoom out (-)") {
-                IconButton(
-                    onClick = onZoomOut,
-                    enabled = zoom > 1.01f,
-                    shapes = IconButtonDefaults.shapes(),
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Text("−", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-            ZapTooltip("Reset zoom (0)") {
-                TextButton(
-                    onClick = onReset,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    modifier = Modifier.height(30.dp),
-                ) {
-                    Text(
-                        "${(zoom * 100f).toInt()}%",
-                        style = MaterialTheme.typography.labelMediumEmphasized,
-                        color = Color.White,
-                    )
-                }
-            }
-            ZapTooltip("Zoom in (+)") {
-                IconButton(
-                    onClick = onZoomIn,
-                    enabled = zoom < 4.99f,
-                    shapes = IconButtonDefaults.shapes(),
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Zoom in", tint = Color.White, modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-    }
-}
-
 internal fun clampZoomPan(pan: Offset, zoom: Float, size: IntSize): Offset {
     if (zoom <= 1.01f || size.width <= 0 || size.height <= 0) return Offset.Zero
     val maxX = (size.width * (zoom - 1f)) / 2f
@@ -1079,15 +1023,48 @@ internal fun ZoomableMediaImage(
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
-                        if (event.type == PointerEventType.Scroll) {
-                            val change = event.changes.firstOrNull() ?: continue
-                            val dy = change.scrollDelta.y
-                            if (dy != 0f) {
-                                val factor = if (dy < 0f) 1.18f else 1f / 1.18f
-                                val nextZoom = (currentZoom * factor).coerceIn(1f, 5f)
-                                val nextPan = clampZoomPan(currentPan, nextZoom, boxSize)
-                                onZoomChange(nextZoom, nextPan)
-                                change.consume()
+                        when {
+                            // Touchpad pinch-to-zoom / magnify gesture (supported toolkits).
+                            event.type == PointerEventType.ScaleChange -> {
+                                val change = event.changes.firstOrNull() ?: continue
+                                val factor = change.scaleFactor
+                                if (factor.isFinite() && factor > 0f && factor != 1f) {
+                                    val nextZoom = (currentZoom * factor).coerceIn(1f, 5f)
+                                    val nextPan = clampZoomPan(currentPan + change.panOffset, nextZoom, boxSize)
+                                    onZoomChange(nextZoom, nextPan)
+                                    change.consume()
+                                }
+                            }
+                            event.type == PointerEventType.PanMove -> {
+                                val change = event.changes.firstOrNull() ?: continue
+                                if (currentZoom > 1.01f && change.panOffset != Offset.Zero) {
+                                    val nextPan = clampZoomPan(currentPan + change.panOffset, currentZoom, boxSize)
+                                    onZoomChange(currentZoom, nextPan)
+                                    change.consume()
+                                }
+                            }
+                            event.type == PointerEventType.Scroll -> {
+                                val change = event.changes.firstOrNull() ?: continue
+                                val dy = change.scrollDelta.y
+                                if (dy != 0f) {
+                                    // Scroll up zooms in, scroll down zooms out.
+                                    val factor = if (dy > 0f) 1.18f else 1f / 1.18f
+                                    val nextZoom = (currentZoom * factor).coerceIn(1f, 5f)
+                                    val nextPan = clampZoomPan(currentPan, nextZoom, boxSize)
+                                    onZoomChange(nextZoom, nextPan)
+                                    change.consume()
+                                }
+                            }
+                            // Multi-touch screen pinch-to-zoom gesture.
+                            event.changes.size >= 2 -> {
+                                val pinchZoom = event.calculateZoom()
+                                val pinchPan = event.calculatePan()
+                                if (pinchZoom != 1f || pinchPan != Offset.Zero) {
+                                    val nextZoom = (currentZoom * pinchZoom).coerceIn(1f, 5f)
+                                    val nextPan = clampZoomPan(currentPan + pinchPan, nextZoom, boxSize)
+                                    onZoomChange(nextZoom, nextPan)
+                                    event.changes.forEach { it.consume() }
+                                }
                             }
                         }
                     }
@@ -1139,6 +1116,8 @@ fun ImagePreviewOverlay(
     val activeVideo = videoPlayer?.takeIf { it.messageId == preview.messageId }
     val isVideo = activeVideo != null || isVideoPath(preview.path)
     val videoPath = activeVideo?.path?.takeIf { it.isNotBlank() } ?: preview.path
+    val hasPrev = preview.hasPrev
+    val hasNext = preview.hasNext
     val bmp = remember(preview.path, isVideo) {
         if (isVideo) null else loadImageBitmapAnyFormat(preview.path) ?: loadBitmapFromFile(preview.path)
     }
@@ -1186,12 +1165,16 @@ fun ImagePreviewOverlay(
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (ev.key) {
                         Key.DirectionLeft -> {
-                            repository.cmd("viewerStep") { put("delta", -1) }
-                            true
+                            if (hasPrev) {
+                                repository.cmd("viewerStep") { put("delta", -1) }
+                                true
+                            } else false
                         }
                         Key.DirectionRight -> {
-                            repository.cmd("viewerStep") { put("delta", 1) }
-                            true
+                            if (hasNext) {
+                                repository.cmd("viewerStep") { put("delta", 1) }
+                                true
+                            } else false
                         }
                         Key.Spacebar -> {
                             if (isVideo) {
@@ -1232,48 +1215,129 @@ fun ImagePreviewOverlay(
                     onClick = close,
                 ),
         ) {
-            if (isVideo) {
-                val frame = if (activeVideo != null) (videoFrame ?: videoPoster) else videoPoster
+            // Side gutters keep Prev/Next arrows cleanly outside the photo/video frame (zero overlap).
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        start = 8.dp,
+                        end = 8.dp,
+                        top = 68.dp,
+                        bottom = if (isVideo) 92.dp else 24.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .fillMaxWidth(0.84f)
-                        .fillMaxHeight(0.76f)
-                        .padding(bottom = 24.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.Black)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = togglePlay,
-                        ),
+                    modifier = Modifier.width(84.dp).fillMaxHeight(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (frame != null) {
-                        Image(
-                            bitmap = frame,
-                            contentDescription = "Video",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        LoadingIndicator(color = Color.White, modifier = Modifier.size(36.dp))
-                    }
-                    if (activeVideo?.loading == true) {
-                        LoadingIndicator(color = Color.White, modifier = Modifier.size(36.dp))
-                    } else if (activeVideo?.playing != true) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.6f),
-                            modifier = Modifier.size(64.dp),
+                    if (hasPrev) {
+                        Box(
+                            modifier = Modifier
+                                .width(76.dp)
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .clickable { repository.cmd("viewerStep") { put("delta", -1) } },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play video", tint = Color.White, modifier = Modifier.size(36.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Previous", modifier = Modifier.size(28.dp))
+                                }
                             }
                         }
                     }
                 }
 
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(horizontal = 8.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = if (isVideo) togglePlay else ({}),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isVideo) {
+                        val frame = if (activeVideo != null) (videoFrame ?: videoPoster) else videoPoster
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.Black),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (frame != null) {
+                                Image(
+                                    bitmap = frame,
+                                    contentDescription = "Video",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                LoadingIndicator(color = Color.White, modifier = Modifier.size(36.dp))
+                            }
+                            if (activeVideo?.loading == true) {
+                                LoadingIndicator(color = Color.White, modifier = Modifier.size(36.dp))
+                            } else if (activeVideo?.playing != true) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(64.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play video", tint = Color.White, modifier = Modifier.size(36.dp))
+                                    }
+                                }
+                            }
+                        }
+                    } else if (bmp != null) {
+                        ZoomableMediaImage(
+                            bitmap = bmp,
+                            contentDescription = "Preview",
+                            zoom = zoom,
+                            pan = pan,
+                            onZoomChange = { z, p -> zoom = z; pan = p },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier.width(84.dp).fillMaxHeight(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (hasNext) {
+                        Box(
+                            modifier = Modifier
+                                .width(76.dp)
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .clickable { repository.cmd("viewerStep") { put("delta", 1) } },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Next", modifier = Modifier.size(28.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isVideo) {
                 // Bottom floating video timeline and playback controls
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -1374,96 +1438,20 @@ fun ImagePreviewOverlay(
                         }
                     }
                 }
-            } else if (bmp != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .fillMaxWidth(0.78f)
-                        .fillMaxHeight(0.84f)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    ZoomableMediaImage(
-                        bitmap = bmp,
-                        contentDescription = "Preview",
-                        zoom = zoom,
-                        pan = pan,
-                        onZoomChange = { z, p -> zoom = z; pan = p },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                ZoomControlsPill(
-                    zoom = zoom,
-                    onZoomOut = {
-                        zoom = (zoom / 1.25f).coerceIn(1f, 5f)
-                        if (zoom <= 1.01f) pan = Offset.Zero
-                    },
-                    onReset = {
-                        zoom = 1f
-                        pan = Offset.Zero
-                    },
-                    onZoomIn = { zoom = (zoom * 1.25f).coerceIn(1f, 5f) },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 22.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
-                        ),
-                )
             }
 
-            ZapTooltip("Close (Esc)", below = true) {
-                FilledTonalIconButton(
-                    onClick = close,
-                    shapes = IconButtonDefaults.shapes(),
-                    modifier = Modifier.align(Alignment.TopEnd).padding(20.dp),
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close")
-                }
-            }
+            // Plain Box guarantees Alignment.TopEnd is respected instead of TooltipBox defaulting to TopStart.
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 12.dp)
-                    .width(96.dp)
-                    .height(280.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .clickable { repository.cmd("viewerStep") { put("delta", -1) } },
-                contentAlignment = Alignment.Center,
+                    .align(Alignment.TopEnd)
+                    .padding(20.dp),
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Previous", modifier = Modifier.size(28.dp))
-                    }
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 12.dp)
-                    .width(96.dp)
-                    .height(280.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .clickable { repository.cmd("viewerStep") { put("delta", 1) } },
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Next", modifier = Modifier.size(28.dp))
+                ZapTooltip(text = "Close (Esc)", below = true) {
+                    FilledTonalIconButton(
+                        onClick = close,
+                        shapes = IconButtonDefaults.shapes(),
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close")
                     }
                 }
             }

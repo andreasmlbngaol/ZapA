@@ -96,10 +96,12 @@ fun PickerPanel(
                 }
             }
 
+            var searchQuery by remember(picker.tab) { mutableStateOf(picker.search) }
             if (picker.tab != "stickers") {
                 OutlinedTextField(
-                    value = picker.search,
+                    value = searchQuery,
                     onValueChange = { q ->
+                        searchQuery = q
                         repository.cmd("setPickerSearch") { put("query", q) }
                         if (picker.tab == "gifs") {
                             repository.cmd("searchGifs") { put("query", q) }
@@ -107,6 +109,24 @@ fun PickerPanel(
                     },
                     placeholder = { Text(if (picker.tab == "gifs") "Search GIFs (GIPHY)…" else "Search emoji…") },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(16.dp)) },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            ZapTooltip("Clear search") {
+                                IconButton(
+                                    onClick = {
+                                        searchQuery = ""
+                                        repository.cmd("setPickerSearch") { put("query", "") }
+                                        if (picker.tab == "gifs") {
+                                            repository.cmd("searchGifs") { put("query", "") }
+                                        }
+                                    },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search", modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -121,7 +141,7 @@ fun PickerPanel(
 
             when (picker.tab) {
                 "emoji" -> {
-                    val isSearching = picker.search.isNotBlank()
+                    val isSearching = searchQuery.isNotBlank()
                     val groups = picker.emojiGroups
                     val hasRecent = picker.recentEmoji.isNotEmpty()
                     val activeId = when {

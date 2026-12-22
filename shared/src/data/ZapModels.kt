@@ -678,6 +678,8 @@ data class ImagePreviewDto(
     val path: String = "",
     val messageId: String = "",
     val chat: String = "",
+    val hasPrev: Boolean = false,
+    val hasNext: Boolean = false,
 )
 
 @Serializable

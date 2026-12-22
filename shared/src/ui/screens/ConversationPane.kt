@@ -236,6 +236,9 @@ fun ConversationPane(
     val lastMessageId = lastMessage?.id
     val lastMessageFromMe = lastMessage?.fromMe == true
     val entries = remember(open.messages) { buildTranscriptEntries(open.messages) }
+    val senderAvatars = remember(open.groupMembers) {
+        open.groupMembers.associate { it.id to it.avatar }
+    }
     var previousChatId by remember { mutableStateOf<String?>(null) }
     var previousLastMessageId by remember { mutableStateOf<String?>(null) }
 
@@ -651,6 +654,7 @@ fun ConversationPane(
                                             state = state,
                                             repository = repository,
                                             videoFrame = if (state.videoPlayer?.messageId == entry.message.id) videoFrame else null,
+                                            senderAvatar = senderAvatars[entry.message.sender],
                                             groupedTop = samePrev,
                                             groupedBottom = sameNext,
                                             isSelecting = open.selection.isNotEmpty(),
@@ -663,6 +667,7 @@ fun ConversationPane(
                                 is TranscriptEntry.Album -> {
                                     MediaAlbumBubble(
                                         items = entry.items,
+                                        senderAvatar = senderAvatars[entry.firstMessage.sender],
                                         groupedTop = samePrev,
                                         groupedBottom = sameNext,
                                         repository = repository,
@@ -818,6 +823,7 @@ private fun ExpressiveMessageRow(
     state: ZapSnapshot,
     repository: ZapRepository,
     videoFrame: ImageBitmap?,
+    senderAvatar: String?,
     groupedTop: Boolean,
     groupedBottom: Boolean,
     isSelecting: Boolean,
@@ -934,23 +940,47 @@ private fun ExpressiveMessageRow(
             )
         }
 
+        if (!msg.fromMe && msg.showSenderName) {
+            if (!groupedBottom) {
+                ZapAvatar(
+                    name = msg.senderName.ifBlank { msg.sender },
+                    id = msg.sender,
+                    avatarPath = senderAvatar,
+                    size = 28.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+            } else {
+                Spacer(Modifier.width(36.dp))
+            }
+        }
+
         val hasReactions = msg.reactions.isNotEmpty()
-        Box(
+        Column(
+            horizontalAlignment = if (msg.fromMe) Alignment.End else Alignment.Start,
             modifier = Modifier.widthIn(max = 600.dp),
         ) {
+            if (msg.showSenderName && !groupedTop) {
+                val senderTint = groupSenderColor(msg.sender, isDarkCanvas)
+                Text(
+                    text = msg.senderName,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.1.sp,
+                    ),
+                    color = senderTint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 10.dp, bottom = 3.dp),
+                )
+            }
             Surface(
                 shape = shape,
                 color = if (isBorderless) Color.Transparent else bubbleColor,
-                modifier = Modifier
-                    .align(if (msg.fromMe) Alignment.TopEnd else Alignment.TopStart)
-                    .padding(bottom = if (hasReactions) 11.dp else 0.dp)
-                    .then(
-                        if (!msg.isLocal && !isSelecting) {
-                            Modifier.doubleClickReplyDetector(key = msg.id, onDoubleClick = triggerReply)
-                        } else {
-                            Modifier
-                        },
-                    ),
+                modifier = if (!msg.isLocal && !isSelecting) {
+                    Modifier.doubleClickReplyDetector(key = msg.id, onDoubleClick = triggerReply)
+                } else {
+                    Modifier
+                },
             ) {
                 Column(
                     modifier = Modifier
@@ -968,23 +998,6 @@ private fun ExpressiveMessageRow(
                                 "Forwarded",
                                 style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
                                 color = textColor.copy(alpha = 0.65f),
-                            )
-                        }
-                    }
-                    if (msg.showSenderName && !groupedTop) {
-                        val senderTint = groupSenderColor(msg.sender, isDarkCanvas)
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = msg.senderName,
-                                style = MaterialTheme.typography.labelMediumEmphasized,
-                                color = senderTint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(bottom = 4.dp),
-                            )
-                            HorizontalDivider(
-                                thickness = 0.75.dp,
-                                color = textColor.copy(alpha = if (isDarkCanvas) 0.14f else 0.10f),
                             )
                         }
                     }
@@ -1489,40 +1502,58 @@ private fun ExpressiveMessageRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        if (hasReactions) {
+                            // Reverse so the first reaction sits right beside the timestamp, filling right-to-left.
+                            val grouped = remember(msg.reactions) {
+                                msg.reactions.groupBy { it.emoji }.entries.toList().reversed()
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.padding(end = 6.dp),
+                            ) {
+                                grouped.forEach { (emoji, list) ->
+                                    val mine = list.any { it.fromMe }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .then(
+                                                if (mine) {
+                                                    Modifier.background(
+                                                        MaterialTheme.colorScheme.primary.copy(alpha = if (isDarkCanvas) 0.22f else 0.14f),
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            .clickable {
+                                                repository.cmd("react") {
+                                                    put("chat", msg.chat)
+                                                    put("message", msg.id)
+                                                    put("emoji", if (mine) "" else emoji)
+                                                }
+                                            }
+                                            .padding(horizontal = if (mine || list.size > 1) 6.dp else 3.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(emoji, fontSize = 16.sp, lineHeight = 18.sp)
+                                        if (list.size > 1) {
+                                            Text(
+                                                "${list.size}",
+                                                style = MaterialTheme.typography.labelSmallEmphasized,
+                                                color = textColor.copy(alpha = 0.85f),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (msg.pinned) Icon(AppIcons.Pin, null, tint = textColor.copy(alpha = 0.56f), modifier = Modifier.size(11.dp))
                         if (msg.starred) Icon(Icons.Rounded.Star, null, tint = AccentAmber, modifier = Modifier.size(11.dp))
                         if (msg.edited) Text("edited", style = MaterialTheme.typography.labelSmall, color = textColor.copy(alpha = 0.56f))
                         Text(formatTimeOnly(msg.timestamp), style = MaterialTheme.typography.labelSmall, color = textColor.copy(alpha = 0.6f))
                         if (msg.fromMe) DeliveryTickIcon(status = msg.status, size = 13)
-                    }
-                }
-            }
-
-            if (hasReactions) {
-                val grouped = remember(msg.reactions) { msg.reactions.groupBy { it.emoji } }
-                Row(
-                    modifier = Modifier
-                        .align(if (msg.fromMe) Alignment.BottomEnd else Alignment.BottomStart)
-                        .padding(horizontal = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    grouped.forEach { (emoji, list) ->
-                        val mine = list.any { it.fromMe }
-                        Surface(
-                            onClick = {
-                                repository.cmd("react") { put("chat", msg.chat); put("message", msg.id); put("emoji", if (mine) "" else emoji) }
-                            },
-                            shape = CircleShape,
-                            color = if (mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.5.dp, ext.chatCanvas),
-                            shadowElevation = 1.dp,
-                        ) {
-                            Text(
-                                if (list.size > 1) "$emoji ${list.size}" else emoji,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
-                            )
-                        }
                     }
                 }
             }
@@ -2517,6 +2548,7 @@ private fun buildTranscriptEntries(messages: List<MessageDto>): List<TranscriptE
 @Composable
 private fun MediaAlbumBubble(
     items: List<MessageDto>,
+    senderAvatar: String?,
     groupedTop: Boolean,
     groupedBottom: Boolean,
     repository: ZapRepository,
@@ -2549,33 +2581,41 @@ private fun MediaAlbumBubble(
             .fillMaxWidth()
             .padding(top = if (groupedTop) 2.dp else 10.dp),
         horizontalArrangement = if (first.fromMe) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Bottom,
     ) {
-        Surface(shape = shape, color = bubbleColor) {
-            Column(
-                modifier = Modifier.width(332.dp).padding(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (first.showSenderName && !groupedTop) {
-                    val senderTint = groupSenderColor(first.sender, isDarkCanvas)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = first.senderName,
-                            style = MaterialTheme.typography.labelMediumEmphasized,
-                            color = senderTint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(bottom = 4.dp),
-                        )
-                        HorizontalDivider(
-                            thickness = 0.75.dp,
-                            color = textColor.copy(alpha = if (isDarkCanvas) 0.14f else 0.10f),
-                        )
-                    }
-                }
+        if (!first.fromMe && first.showSenderName) {
+            if (!groupedBottom) {
+                ZapAvatar(
+                    name = first.senderName.ifBlank { first.sender },
+                    id = first.sender,
+                    avatarPath = senderAvatar,
+                    size = 28.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+            } else {
+                Spacer(Modifier.width(36.dp))
+            }
+        }
+        Column(horizontalAlignment = if (first.fromMe) Alignment.End else Alignment.Start) {
+            if (first.showSenderName && !groupedTop) {
+                val senderTint = groupSenderColor(first.sender, isDarkCanvas)
+                Text(
+                    text = first.senderName,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.1.sp,
+                    ),
+                    color = senderTint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 10.dp, bottom = 3.dp),
+                )
+            }
+            Surface(shape = shape, color = bubbleColor) {
+                Column(
+                    modifier = Modifier.width(332.dp).padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
 
                 when (items.size) {
                     2 -> Row(modifier = Modifier.fillMaxWidth().height(186.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -2616,6 +2656,7 @@ private fun MediaAlbumBubble(
                     )
                     if (first.fromMe) DeliveryTickIcon(status = last.status, size = 13)
                 }
+            }
             }
         }
     }
@@ -2899,43 +2940,24 @@ private fun AlbumViewerOverlay(
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 8.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                msg.caption?.takeIf { it.isNotBlank() }?.let { cap ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.Black.copy(alpha = 0.6f),
-                    ) {
-                        Text(
-                            cap,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
-                    }
-                }
-                if (!isVid && bmp != null) {
-                    ZoomControlsPill(
-                        zoom = zoom,
-                        onZoomOut = {
-                            zoom = (zoom / 1.25f).coerceIn(1f, 5f)
-                            if (zoom <= 1.01f) pan = Offset.Zero
-                        },
-                        onReset = {
-                            zoom = 1f
-                            pan = Offset.Zero
-                        },
-                        onZoomIn = { zoom = (zoom * 1.25f).coerceIn(1f, 5f) },
+            msg.caption?.takeIf { it.isNotBlank() }?.let { cap ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Black.copy(alpha = 0.6f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                ) {
+                    Text(
+                        cap,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
             }

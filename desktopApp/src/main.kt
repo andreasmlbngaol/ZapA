@@ -27,6 +27,9 @@ import java.awt.dnd.DropTargetEvent
 import java.awt.dnd.DropTargetListener
 import java.awt.event.ContainerEvent
 import java.awt.event.ContainerListener
+import java.awt.event.WindowEvent
+import java.awt.event.WindowFocusListener
+import java.awt.event.WindowStateListener
 import java.io.File
 import java.io.Reader
 import java.net.URI
@@ -78,6 +81,18 @@ private fun extractDroppedFiles(transferable: Transferable): List<String> {
 }
 
 fun main(args: Array<String>) {
+    // Set desktop app/window class name before AWT creates any window so GNOME/Zorin
+    // shows "ZapA" instead of "id-andreasmlbngaol-zap_a-MainKt".
+    System.setProperty("apple.awt.application.name", "ZapA")
+    runCatching {
+        val toolkit = java.awt.Toolkit.getDefaultToolkit()
+        if (toolkit.javaClass.name == "sun.awt.X11.XToolkit") {
+            val field = toolkit.javaClass.getDeclaredField("awtAppClassName")
+            field.isAccessible = true
+            field.set(toolkit, "ZapA")
+        }
+    }
+
     val demo = args.contains("--demo") || System.getProperty("zapa.demo") == "true"
     val startHidden = args.contains("--start-hidden")
     val verbose = args.contains("--verbose") || args.contains("-v")
@@ -246,8 +261,32 @@ fun main(args: Array<String>) {
                 }
             }
 
-            LaunchedEffect(windowVisible) {
-                repository.setWindowState(focused = windowVisible, hidden = !windowVisible)
+            DisposableEffect(window, windowVisible) {
+                val syncWindowState: (Boolean) -> Unit = { focused ->
+                    val minimized = (window.extendedState and Frame.ICONIFIED) != 0
+                    repository.setWindowState(
+                        focused = windowVisible && !minimized && focused,
+                        hidden = !windowVisible,
+                    )
+                }
+                val focusListener = object : WindowFocusListener {
+                    override fun windowGainedFocus(e: WindowEvent?) = syncWindowState(true)
+                    override fun windowLostFocus(e: WindowEvent?) = syncWindowState(false)
+                }
+                val stateListener = WindowStateListener { e ->
+                    val minimized = (e.newState and Frame.ICONIFIED) != 0
+                    repository.setWindowState(
+                        focused = windowVisible && !minimized && window.isFocused,
+                        hidden = !windowVisible,
+                    )
+                }
+                window.addWindowFocusListener(focusListener)
+                window.addWindowStateListener(stateListener)
+                syncWindowState(window.isFocused)
+                onDispose {
+                    window.removeWindowFocusListener(focusListener)
+                    window.removeWindowStateListener(stateListener)
+                }
             }
             ZapDesktopApp(
                 repository = repository,

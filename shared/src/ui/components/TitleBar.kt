@@ -12,8 +12,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowScope
 import id.andreasmlbngaol.zap_a.data.LinkStatusDto
@@ -38,9 +42,53 @@ fun WindowScope.ZapTitleBar(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    WindowDraggableArea(modifier = modifier.fillMaxWidth()) {
+    val nativeDragModifier = Modifier.pointerInput(window) {
+        var pressPos: Offset? = null
+        var dragStarted = false
+        var lastPressMs = 0L
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull() ?: continue
+                when (event.type) {
+                    PointerEventType.Press -> if (event.buttons.isPrimaryPressed) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastPressMs in 40L..340L) {
+                            lastPressMs = 0L
+                            pressPos = null
+                            dragStarted = false
+                            onToggleMaximize()
+                        } else {
+                            lastPressMs = now
+                            pressPos = change.position
+                            dragStarted = false
+                        }
+                    }
+                    PointerEventType.Move -> {
+                        val start = pressPos
+                        if (start != null && !dragStarted && event.buttons.isPrimaryPressed) {
+                            val dx = change.position.x - start.x
+                            val dy = change.position.y - start.y
+                            if (dx * dx + dy * dy >= 9f) {
+                                dragStarted = true
+                                pressPos = null
+                                startNativeWindowMove(window)
+                            }
+                        }
+                    }
+                    PointerEventType.Release -> {
+                        pressPos = null
+                        dragStarted = false
+                    }
+                    else -> {}
+                }
+            }
+        }
+    }
+
+    val titleBarContent: @Composable (Modifier) -> Unit = { dragModifier ->
         Row(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxWidth()
                 .height(44.dp)
                 .background(MaterialTheme.colorScheme.background)
@@ -48,29 +96,38 @@ fun WindowScope.ZapTitleBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = if (state.demo) "ZapA · Demo" else "ZapA",
-                style = MaterialTheme.typography.titleSmallEmphasized,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            val dotColor = when {
-                state.demo -> AccentEmerald
-                state.syncing -> AccentAmber
-                state.linkStatus is LinkStatusDto.Connected -> AccentEmerald
-                state.linkStatus is LinkStatusDto.Connecting -> AccentAmber
-                state.linkStatus is LinkStatusDto.Disconnected -> AccentRose
-                state.linkStatus is LinkStatusDto.Failed -> AccentRose
-                else -> MaterialTheme.colorScheme.outlineVariant
-            }
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .then(dragModifier),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = if (state.demo) "ZapA · Demo" else "ZapA",
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
 
-            Spacer(Modifier.weight(1f))
+                val dotColor = when {
+                    state.demo -> AccentEmerald
+                    state.syncing -> AccentAmber
+                    state.linkStatus is LinkStatusDto.Connected -> AccentEmerald
+                    state.linkStatus is LinkStatusDto.Connecting -> AccentAmber
+                    state.linkStatus is LinkStatusDto.Disconnected -> AccentRose
+                    state.linkStatus is LinkStatusDto.Failed -> AccentRose
+                    else -> MaterialTheme.colorScheme.outlineVariant
+                }
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+
+                Spacer(Modifier.weight(1f))
+            }
 
             WindowCaptionButton(AppIcons.Minimize, "Minimize", onClick = onMinimize)
             WindowCaptionButton(
@@ -85,6 +142,14 @@ fun WindowScope.ZapTitleBar(
                 contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 onClick = onClose,
             )
+        }
+    }
+
+    if (supportsNativeWindowMove()) {
+        titleBarContent(nativeDragModifier)
+    } else {
+        WindowDraggableArea(modifier = modifier.fillMaxWidth()) {
+            titleBarContent(Modifier)
         }
     }
 }

@@ -7,7 +7,7 @@ ZAPA_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 RUST_DIR="${ZAPFAST_DIR:-$HOME/Code/rust/zap-m3}"
 OUT_DIR="$ZAPA_DIR/dist/linux-x64"
 INPUT_DIR="$OUT_DIR/jpackage-input"
-APP_VERSION="${ZAPA_VERSION:-0.1.0}"
+APP_VERSION="${ZAPA_VERSION:-0.1.3}"
 
 if [[ "${SKIP_RUST_BUILD:-0}" != "1" ]]; then
   echo "==> Building native Rust engine (release) in $RUST_DIR"
@@ -51,6 +51,7 @@ jpackage \
   --main-class id.andreasmlbngaol.zap_a.MainKt \
   --java-options '-Dzapa.native.path=$APPDIR/native/libzapa_bridge.so' \
   --java-options '--enable-native-access=ALL-UNNAMED' \
+  --java-options '--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED' \
   --java-options '-XX:+UseG1GC' \
   --java-options '-XX:MaxGCPauseMillis=100' \
   --dest "$OUT_DIR"
