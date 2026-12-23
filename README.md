@@ -15,6 +15,8 @@
 [![Release](https://img.shields.io/github/v/release/andreasmlbngaol/ZapA?style=for-the-badge&color=blue)](../../releases)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-yellow?style=for-the-badge&logo=opensourceinitiative&logoColor=white)](./LICENSE)
 
+<img src="docs/images/hero.png" alt="ZapA main chat window" width="900">
+
 </div>
 
 ZapA is a native WhatsApp client for Linux and Windows. Chats, messages, media, and calls run locally on your machine through the [ZapFast (`zap-m3`)](https://github.com/andreasmlbngaol/zap-m3) Rust engine. No browser engine, no telemetry, no third-party server, and no automation.
@@ -43,6 +45,8 @@ ZapFast handles the protocol, encrypted archive, media, VoIP, notifications, and
 | Hover or double-click | Action menu shows on hover; double-click a line to reply, or pick reactions inline |
 | Click a contact or number | Opens an in-app dialog to copy, message, or start a call |
 | Collapse the sidebar | Shows avatars with short names, tooltips, and quick Starred and Archived buttons |
+
+<img src="docs/images/light.png" alt="ZapA in light mode" width="900">
 
 ## The engine
 
@@ -154,8 +158,19 @@ shared/src/App.kt       top-level navigation and dialog wiring
 shared/src/data/        DTOs, JNA bridge wrapper, repository and state loop
 shared/src/ui/          theme, shared components, and screens
 scripts/                Linux .deb and Windows .msi packaging scripts
+docs/images/            screenshots used here
 .github/workflows/      release pipeline with per-commit Rust bridge caching
 ```
+
+## More screens
+
+| Calls | Updates |
+|---|---|
+| <img src="docs/images/calls.png" alt="Calls view" width="420"> | <img src="docs/images/updates.png" alt="Updates view" width="420"> |
+
+| Settings | Collapsed sidebar |
+|---|---|
+| <img src="docs/images/settings.png" alt="Settings view" width="420"> | <img src="docs/images/collapsed.png" alt="Collapsed sidebar view" width="420"> |
 
 ## Notes
 
