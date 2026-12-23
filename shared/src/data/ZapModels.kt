@@ -57,6 +57,7 @@ data class ZapSnapshot(
     val lockedFolderOpen: Boolean = false,
     val hasLockedChats: Boolean = false,
     val hasChatLockCode: Boolean = false,
+    val chatLockError: Boolean = false,
     val unreadChatsTotal: Int = 0,
     val archivedCount: Int = 0,
     val openChat: OpenChatDto? = null,

@@ -442,27 +442,76 @@ fun ZapDialogs(state: ZapSnapshot, repository: ZapRepository) {
 
         "unlockLockedChats" -> {
             var code by remember { mutableStateOf("") }
+            var visible by remember { mutableStateOf(false) }
+            var dismissedError by remember { mutableStateOf(false) }
+            val showError = state.hasChatLockCode && state.chatLockError && !dismissedError
+            val submit: () -> Unit = {
+                if (code.isNotBlank()) {
+                    dismissedError = false
+                    if (state.hasChatLockCode) {
+                        repository.cmd("unlockLockedFolder") { put("code", code) }
+                    } else {
+                        repository.cmd("createChatLockCode") { put("code", code) }
+                    }
+                }
+            }
             ZapAlertDialog(
                 onDismissRequest = close,
                 title = if (state.hasChatLockCode) "Unlock locked chats" else "Create chat lock code",
                 text = {
-                    OutlinedTextField(
-                        code,
-                        { code = it },
-                        label = { Text("Secret code") },
-                        singleLine = true,
-                        shape = MaterialTheme.shapes.large,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (state.hasChatLockCode) {
+                                "Enter the local secret code or PIN you set in ZapA."
+                            } else {
+                                "Choose any local secret code or PIN (not synced from your phone)."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = code,
+                            onValueChange = {
+                                code = it
+                                dismissedError = true
+                            },
+                            label = { Text("Secret code") },
+                            isError = showError,
+                            supportingText = if (showError) {
+                                { Text("Incorrect secret code") }
+                            } else null,
+                            singleLine = true,
+                            visualTransformation = if (visible) {
+                                androidx.compose.ui.text.input.VisualTransformation.None
+                            } else {
+                                androidx.compose.ui.text.input.PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { visible = !visible }, modifier = Modifier.size(32.dp)) {
+                                    Icon(
+                                        if (visible) AppIcons.EyeOff else AppIcons.Eye,
+                                        contentDescription = if (visible) "Hide code" else "Show code",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            },
+                            shape = MaterialTheme.shapes.large,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Enter || ev.key == Key.NumPadEnter)) {
+                                        submit()
+                                        true
+                                    } else false
+                                },
+                        )
+                    }
                 },
                 confirmButton = {
                     Button(
                         enabled = code.isNotBlank(),
                         shapes = ButtonDefaults.shapes(),
-                        onClick = {
-                            if (state.hasChatLockCode) repository.cmd("unlockLockedFolder") { put("code", code) }
-                            else repository.cmd("createChatLockCode") { put("code", code) }
-                        },
+                        onClick = submit,
                     ) { Text(if (state.hasChatLockCode) "Unlock" else "Save") }
                 },
                 dismissButton = { TextButton(onClick = close, shapes = ButtonDefaults.shapes()) { Text("Cancel") } },

@@ -7,7 +7,7 @@ ZAPA_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 RUST_DIR="${ZAPFAST_DIR:-$HOME/Code/rust/zap-m3}"
 OUT_DIR="$ZAPA_DIR/dist/linux-x64"
 INPUT_DIR="$OUT_DIR/jpackage-input"
-APP_VERSION="${ZAPA_VERSION:-0.1.3}"
+APP_VERSION="${ZAPA_VERSION:-0.1.4}"
 
 if [[ "${SKIP_RUST_BUILD:-0}" != "1" ]]; then
   echo "==> Building native Rust engine (release) in $RUST_DIR"

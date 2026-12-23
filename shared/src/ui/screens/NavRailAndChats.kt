@@ -166,8 +166,8 @@ fun DesktopCollapsibleSidebar(
                         )
                     }
 
-                    // Contextual quick toggles for Archived / Starred / Locked (desktop-sized, no horizontal scroll)
-                    if (state.page == "chats" || state.archivedCount > 0 || state.hasLockedChats) {
+                    // Contextual quick toggles for Archived / Starred (desktop-sized, no horizontal scroll)
+                    if (state.page == "chats" || state.archivedCount > 0) {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -191,17 +191,6 @@ fun DesktopCollapsibleSidebar(
                                     repository.showArchived(!state.showArchived)
                                 },
                             )
-                            if (state.hasLockedChats || state.lockedFolderOpen) {
-                                QuickFolderToggle(
-                                    icon = Icons.Rounded.Lock,
-                                    label = "Locked",
-                                    selected = state.lockedFolderOpen,
-                                    onClick = {
-                                        if (state.lockedFolderOpen) repository.cmd("closeLockedFolder")
-                                        else repository.cmd("openLockedFolder")
-                                    },
-                                )
-                            }
                         }
                     }
                 }
@@ -511,6 +500,60 @@ fun DesktopCollapsibleSidebar(
                     }
                 }
             } else {
+                // Collapsed Island (Top): quick folder toggles (Starred, Archived).
+                NavSectionCard(
+                    contentPadding = PaddingValues(vertical = 8.dp, horizontal = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val starredActive = state.page == "chats" && state.showStarred
+                    val archivedActive = state.page == "chats" && state.showArchived
+                    ZapTooltip("Starred") {
+                        FilledTonalIconButton(
+                            onClick = {
+                                repository.setPage("chats")
+                                repository.toggleStarred()
+                            },
+                            shapes = IconButtonDefaults.shapes(),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (starredActive) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                contentColor = if (starredActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                            modifier = Modifier.size(42.dp),
+                        ) {
+                            Icon(AppIcons.StarOutline, contentDescription = "Starred", modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    ZapTooltip(if (state.archivedCount > 0) "Archived (${state.archivedCount})" else "Archived") {
+                        Box {
+                            FilledTonalIconButton(
+                                onClick = {
+                                    repository.setPage("chats")
+                                    repository.showArchived(!state.showArchived)
+                                },
+                                shapes = IconButtonDefaults.shapes(),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = if (archivedActive) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                    contentColor = if (archivedActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                                modifier = Modifier.size(42.dp),
+                            ) {
+                                Icon(AppIcons.Archive, contentDescription = "Archived", modifier = Modifier.size(20.dp))
+                            }
+                            if (state.archivedCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = (-4).dp, y = 4.dp)
+                                        .clip(CircleShape)
+                                        .background(AccentEmerald),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Collapsed mode goes straight to conversations list (no redundant Chats island).
                 NavSectionCard(
                     modifier = Modifier.weight(1f),
@@ -1389,15 +1432,6 @@ private fun ChatRowActionsMenu(
             text = { Text(if (chat.archived) "Unarchive" else "Archive") },
             leadingIcon = { Icon(AppIcons.Archive, null, modifier = Modifier.size(17.dp)) },
             onClick = { onDismiss(); repository.cmd("setArchived") { put("chat", chat.id); put("archived", !chat.archived) } },
-        )
-        DropdownMenuItem(
-            text = { Text(if (chat.locked) "Unlock chat" else "Lock chat") },
-            leadingIcon = { Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(17.dp)) },
-            onClick = {
-                onDismiss()
-                if (chat.locked) repository.cmd("setLocked") { put("chat", chat.id); put("locked", false) }
-                else repository.cmd("showDialog") { put("kind", "confirmLockChat"); put("chat", chat.id) }
-            },
         )
         DropdownMenuItem(
             text = { Text("Chat info") },

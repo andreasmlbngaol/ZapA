@@ -224,6 +224,16 @@ fun ConversationPane(
     var albumViewerItems by remember { mutableStateOf<List<MessageDto>?>(null) }
     var albumViewerIndex by remember { mutableStateOf(0) }
     var reactPickerTarget by remember(open.chat.id) { mutableStateOf<MessageDto?>(null) }
+    var contactCardTarget by remember(open.chat.id) { mutableStateOf<ParsedContactCard?>(null) }
+    var phoneActionTarget by remember(open.chat.id) { mutableStateOf<String?>(null) }
+    val handleLinkClick: (String) -> Unit = { url ->
+        if (url.startsWith("tel:", ignoreCase = true)) {
+            val number = url.substring(4).trim()
+            if (number.isNotEmpty()) phoneActionTarget = number
+        } else {
+            openExternalUrl(url)
+        }
+    }
     val openMoreReactions: (MessageDto) -> Unit = { target ->
         reactPickerTarget = target
         if (state.picker == null || state.picker.tab != "emoji") {
@@ -660,6 +670,8 @@ fun ConversationPane(
                                             isSelecting = open.selection.isNotEmpty(),
                                             isSelected = open.selection.contains(entry.message.id),
                                             onMoreReactions = { openMoreReactions(entry.message) },
+                                            onOpenContact = { contactCardTarget = it },
+                                            onLinkClick = handleLinkClick,
                                         )
                                     }
                                 }
@@ -776,6 +788,22 @@ fun ConversationPane(
             }
         }
 
+        contactCardTarget?.let { card ->
+            ContactCardDialog(
+                card = card,
+                repository = repository,
+                onDismiss = { contactCardTarget = null },
+            )
+        }
+
+        phoneActionTarget?.let { rawNumber ->
+            PhoneNumberActionDialog(
+                rawNumber = rawNumber,
+                repository = repository,
+                onDismiss = { phoneActionTarget = null },
+            )
+        }
+
         if (isDraggingFiles) {
             Box(
                 modifier = Modifier
@@ -829,6 +857,8 @@ private fun ExpressiveMessageRow(
     isSelecting: Boolean,
     isSelected: Boolean,
     onMoreReactions: () -> Unit,
+    onOpenContact: (ParsedContactCard) -> Unit,
+    onLinkClick: (String) -> Unit,
 ) {
     val ext = LocalZapColors.current
     val density = LocalDensity.current
@@ -1087,7 +1117,7 @@ private fun ExpressiveMessageRow(
                                 MediaDownloadChip(msg, repository, textColor)
                             }
                             if (!msg.caption.isNullOrBlank()) {
-                                WhatsAppMarkupText(msg.spans, msg.caption, textColor, msg.fromMe, MaterialTheme.typography.bodyMedium)
+                                WhatsAppMarkupText(msg.spans, msg.caption, textColor, msg.fromMe, MaterialTheme.typography.bodyMedium, onLinkClick = onLinkClick)
                             }
                         }
 
@@ -1154,7 +1184,7 @@ private fun ExpressiveMessageRow(
                                 }
                             }
                             if (!msg.caption.isNullOrBlank()) {
-                                WhatsAppMarkupText(msg.spans, msg.caption, textColor, msg.fromMe, MaterialTheme.typography.bodyMedium)
+                                WhatsAppMarkupText(msg.spans, msg.caption, textColor, msg.fromMe, MaterialTheme.typography.bodyMedium, onLinkClick = onLinkClick)
                             }
                         }
 
@@ -1265,7 +1295,7 @@ private fun ExpressiveMessageRow(
                                 }
                             }
                             if (!msg.caption.isNullOrBlank()) {
-                                WhatsAppMarkupText(msg.spans, msg.caption, textColor, msg.fromMe, MaterialTheme.typography.bodyMedium)
+                                WhatsAppMarkupText(msg.spans, msg.caption, textColor, msg.fromMe, MaterialTheme.typography.bodyMedium, onLinkClick = onLinkClick)
                             }
                         }
 
@@ -1402,7 +1432,7 @@ private fun ExpressiveMessageRow(
                         "interactive" -> {
                             val card = msg.interactive
                             val body = card?.body?.takeIf { it.isNotBlank() } ?: msg.text.orEmpty()
-                            WhatsAppMarkupText(msg.spans, body, textColor, msg.fromMe, MaterialTheme.typography.bodyMedium)
+                            WhatsAppMarkupText(msg.spans, body, textColor, msg.fromMe, MaterialTheme.typography.bodyMedium, onLinkClick = onLinkClick)
                             card?.buttons?.forEach { btn ->
                                 FilledTonalButton(
                                     onClick = {
@@ -1422,9 +1452,49 @@ private fun ExpressiveMessageRow(
                             }
                         }
 
-                        "contact" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            ZapAvatar(name = msg.contact?.displayName ?: "Contact", id = msg.id, size = 36.dp)
-                            Text(msg.contact?.displayName ?: "Contact card", style = MaterialTheme.typography.titleSmallEmphasized, color = textColor)
+                        "contact" -> {
+                            val parsed = remember(msg.contact?.displayName, msg.contact?.vcard) {
+                                parseVCard(
+                                    displayName = msg.contact?.displayName.orEmpty(),
+                                    vcard = msg.contact?.vcard.orEmpty(),
+                                )
+                            }
+                            Surface(
+                                onClick = { onOpenContact(parsed) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f),
+                                modifier = Modifier.widthIn(min = 220.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    ZapAvatar(name = parsed.name, id = msg.id, size = 40.dp)
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(
+                                            text = parsed.name,
+                                            style = MaterialTheme.typography.titleSmallEmphasized,
+                                            color = textColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = parsed.phones.firstOrNull()?.display ?: "View contact",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = textColor.copy(alpha = 0.72f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = "View contact",
+                                        tint = textColor.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
 
                         "call" -> {
@@ -1478,7 +1548,7 @@ private fun ExpressiveMessageRow(
                                     )
                                 }
                             } else {
-                                WhatsAppMarkupText(msg.spans, msg.text ?: msg.summary, textColor, msg.fromMe, MaterialTheme.typography.bodyMedium)
+                                WhatsAppMarkupText(msg.spans, msg.text ?: msg.summary, textColor, msg.fromMe, MaterialTheme.typography.bodyMedium, onLinkClick = onLinkClick)
                             }
                             msg.linkPreview?.let { lp ->
                                 Surface(
@@ -2967,3 +3037,340 @@ private fun AlbumViewerOverlay(
 
 private fun dayKey(epochSeconds: Long): Long =
     if (epochSeconds <= 0) 0 else Instant.ofEpochSecond(epochSeconds).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
+
+private data class ContactPhoneEntry(
+    val display: String,
+    val digits: String,
+    val label: String? = null,
+)
+
+private data class ParsedContactCard(
+    val name: String,
+    val org: String? = null,
+    val phones: List<ContactPhoneEntry> = emptyList(),
+    val emails: List<String> = emptyList(),
+)
+
+private fun unescapeVCardValue(value: String): String =
+    value
+        .replace("\\n", "\n")
+        .replace("\\N", "\n")
+        .replace("\\;", ";")
+        .replace("\\,", ",")
+        .replace("\\\\", "\\")
+        .trim()
+
+private fun parseVCard(displayName: String, vcard: String): ParsedContactCard {
+    val unfolded = buildList<String> {
+        for (rawLine in vcard.replace("\r\n", "\n").replace("\r", "\n").split('\n')) {
+            if ((rawLine.startsWith(' ') || rawLine.startsWith('\t')) && isNotEmpty()) {
+                val prev = removeAt(lastIndex)
+                add(prev + rawLine.substring(1))
+            } else {
+                add(rawLine)
+            }
+        }
+    }
+
+    var fullName: String? = null
+    var org: String? = null
+    val phones = mutableListOf<ContactPhoneEntry>()
+    val emails = mutableListOf<String>()
+    val seenDigits = mutableSetOf<String>()
+
+    for (line in unfolded) {
+        val colonIdx = line.indexOf(':')
+        if (colonIdx <= 0) continue
+        val header = line.substring(0, colonIdx)
+        val rawValue = line.substring(colonIdx + 1)
+        val parts = header.split(';')
+        val key = parts.firstOrNull()?.substringAfterLast('.')?.uppercase() ?: continue
+        when (key) {
+            "FN" -> {
+                val fn = unescapeVCardValue(rawValue)
+                if (fn.isNotBlank() && fullName == null) fullName = fn
+            }
+            "ORG" -> {
+                val o = unescapeVCardValue(rawValue).trim(';').replace(';', ' ').trim()
+                if (o.isNotBlank() && org == null) org = o
+            }
+            "TEL" -> {
+                val shown = unescapeVCardValue(rawValue)
+                val waid = parts.drop(1)
+                    .firstOrNull { it.startsWith("waid=", ignoreCase = true) }
+                    ?.substringAfter('=')
+                    ?.filter(Char::isDigit)
+                    ?.takeIf { it.isNotEmpty() }
+                val digits = waid ?: shown.filter(Char::isDigit)
+                if (digits.isNotEmpty() && seenDigits.add(digits)) {
+                    val label = parts.drop(1)
+                        .firstOrNull { it.startsWith("TYPE=", ignoreCase = true) }
+                        ?.substringAfter('=')
+                        ?.replace(',', ' ')
+                        ?.lowercase()
+                        ?.replaceFirstChar { it.uppercase() }
+                    phones.add(
+                        ContactPhoneEntry(
+                            display = shown.ifBlank { "+$digits" },
+                            digits = digits,
+                            label = label?.takeIf { it.isNotBlank() },
+                        ),
+                    )
+                }
+            }
+            "EMAIL" -> {
+                val email = unescapeVCardValue(rawValue)
+                if (email.isNotBlank() && email !in emails) emails.add(email)
+            }
+        }
+    }
+
+    return ParsedContactCard(
+        name = displayName.ifBlank { fullName ?: "Contact" },
+        org = org,
+        phones = phones,
+        emails = emails,
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ContactCardDialog(
+    card: ParsedContactCard,
+    repository: ZapRepository,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ZapAvatar(name = card.name, id = card.phones.firstOrNull()?.digits ?: card.name, size = 48.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = card.name,
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    card.org?.let {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                if (card.phones.isEmpty() && card.emails.isEmpty()) {
+                    Text(
+                        "No phone number or email found in this contact card.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                card.phones.forEach { phone ->
+                    val jid = "${phone.digits}@s.whatsapp.net"
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(phone.display, style = MaterialTheme.typography.titleSmallEmphasized)
+                                    phone.label?.let {
+                                        Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                ZapTooltip("Copy number") {
+                                    IconButton(
+                                        onClick = { copyTextToClipboard(phone.display) },
+                                        shapes = IconButtonDefaults.shapes(),
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(AppIcons.ContentCopy, contentDescription = "Copy number", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        repository.cmd("startChat") {
+                                            put("id", jid)
+                                            put("name", card.name)
+                                            put("dismissDialog", true)
+                                        }
+                                        onDismiss()
+                                    },
+                                    shapes = ButtonDefaults.shapes(),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(AppIcons.Chat, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Message", maxLines = 1)
+                                }
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        repository.cmd("startChat") {
+                                            put("id", jid)
+                                            put("name", card.name)
+                                            put("dismissDialog", true)
+                                        }
+                                        repository.cmd("startCall") {
+                                            put("chat", jid)
+                                            put("video", false)
+                                        }
+                                        onDismiss()
+                                    },
+                                    shapes = IconButtonDefaults.shapes(),
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Call, contentDescription = "Voice call", modifier = Modifier.size(18.dp))
+                                }
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        repository.cmd("startChat") {
+                                            put("id", jid)
+                                            put("name", card.name)
+                                            put("dismissDialog", true)
+                                        }
+                                        repository.cmd("startCall") {
+                                            put("chat", jid)
+                                            put("video", true)
+                                        }
+                                        onDismiss()
+                                    },
+                                    shapes = IconButtonDefaults.shapes(),
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(AppIcons.Videocam, contentDescription = "Video call", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+                card.emails.forEach { email ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(email, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            ZapTooltip("Copy email") {
+                                IconButton(
+                                    onClick = { copyTextToClipboard(email) },
+                                    shapes = IconButtonDefaults.shapes(),
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(AppIcons.ContentCopy, contentDescription = "Copy email", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) {
+                Text("Close")
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PhoneNumberActionDialog(
+    rawNumber: String,
+    repository: ZapRepository,
+    onDismiss: () -> Unit,
+) {
+    val digits = rawNumber.filter(Char::isDigit)
+    val jid = if (digits.isNotEmpty()) "$digits@s.whatsapp.net" else null
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text(rawNumber, style = MaterialTheme.typography.titleMediumEmphasized) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                if (jid != null) {
+                    Button(
+                        onClick = {
+                            repository.cmd("startChat") {
+                                put("id", jid)
+                                put("name", rawNumber)
+                                put("dismissDialog", true)
+                            }
+                            onDismiss()
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(AppIcons.Chat, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Message on WhatsApp")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            repository.cmd("startChat") {
+                                put("id", jid)
+                                put("name", rawNumber)
+                                put("dismissDialog", true)
+                            }
+                            repository.cmd("startCall") {
+                                put("chat", jid)
+                                put("video", false)
+                            }
+                            onDismiss()
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Call, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Voice call")
+                    }
+                }
+                FilledTonalButton(
+                    onClick = {
+                        copyTextToClipboard(rawNumber)
+                        onDismiss()
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(AppIcons.ContentCopy, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Copy number")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, shapes = ButtonDefaults.shapes()) {
+                Text("Cancel")
+            }
+        },
+    )
+}
